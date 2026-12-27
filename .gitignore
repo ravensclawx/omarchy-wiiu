@@ -1,0 +1,11 @@
+images/
+rootfs/
+build-rootfs/
+pkgcache/
+pkg-stage/
+.modstage/
+*.img
+*.img.xz
+*.o
+src/wiiu-drc-ctl/wiiu-drc-ctl
+.DS_Store

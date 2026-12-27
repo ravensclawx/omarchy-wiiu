@@ -1,0 +1,4923 @@
+diff --git c/arch/powerpc/boot/dts/wiiu.dts w/arch/powerpc/boot/dts/wiiu.dts
+index 1aa06b19b1..ef3ba3871f 100644
+--- c/arch/powerpc/boot/dts/wiiu.dts
++++ w/arch/powerpc/boot/dts/wiiu.dts
+@@ -27,7 +27,7 @@ memory@0 {
+ //	};
+ 	memory@10000000 {
+ 		device_type = "memory";
+-		reg = <0x10000000 0x80000000>;	/* MEM2 - 2GiB  */
++		reg = <0x10000000 0x70000000>;	/* MEM2 - 1792MiB (top 256MiB 0x80000000..0x8FFFFFFF is Latte GPU VRAM) */
+ 	};
+ 
+ 	reserved-memory {
+@@ -43,6 +43,12 @@ usb_dma: buffer@10000000 {
+ 			reg = <0x10000000 0x00400000>; /* 8 MiB (512K*7 HCDs+512K spare) */
+ 		};
+ 
++		/* Used to emulate VRAM for the Radeon driver. */
++		fake_vram: framebuffer@80000000 {
++			no-map;
++			reg = <0x80000000 0x10000000>;
++		};
++
+ 		/* linux-loader's framebuffer - make sure we don't use it as system memory! */
+ 		bootloader: framebuffer@14000000 {
+ 			reg = <0x17500000 0x580000>;
+@@ -150,7 +156,7 @@ soc {
+ 		latte_gpu: gpu@c200000 {
+ 			compatible = "nintendo,latte-gpu7";
+ 			reg = <0x0c200000 0x80000>;
+-			interrupts = <2>;
++			interrupts = <23>;
+ 			interrupt-parent = <&espresso_pic>;
+ 		};
+ 
+diff --git c/arch/powerpc/kernel/cpu_setup_6xx.S w/arch/powerpc/kernel/cpu_setup_6xx.S
+index 8adc27ea78..6c577fb710 100644
+--- c/arch/powerpc/kernel/cpu_setup_6xx.S
++++ w/arch/powerpc/kernel/cpu_setup_6xx.S
+@@ -279,18 +279,35 @@ SYM_FUNC_START_LOCAL(setup_espresso)
+ 
+ espresso_not_core_0:
+ 
+-	lis r8, 0xb3b0 // 64B fetch, depth 4, SBE, ST0, LPE, L2MUM, L2CFI
++	/* Clear bit 2 (0x20000000, L2CFI): L2 Castout Force Invalidate breaks
++	 * inter-core L2 cache coherency across the 3 Espresso SMP cores, causing
++	 * migrated processes to read stale zeroed lines from dirty L2 castouts.
++	 */
++	lis r8, 0x93b0 // 64B fetch, depth 4, SBE, ST0, LPE, L2MUM (no L2CFI)
+ 	mtspr SPRN_HID4_GEKKO, r8
+ 	sync
+ 
+-	// This value is borrowed from Cafe OS via https://fail0verflow.com/blog/2013/espresso/
+-	// except for bit 0x08000000, which makes MMU init crash
++	// Cafe OS retail Espresso (PVR 0x70010201) sets HID5 |= 0x7FFDC000.
++	// Keep bit 4 (0x08000000, 128 KiB HTAB pages) clear for Linux 4 KiB pages,
++	// while keeping Cafe OS retail bit 3 (0x10000000) set -> 0x77FDC000.
+ 	mfspr r8, SPRN_HID5_ESPRESSO
+-	oris r8, r8, 0x67FD // enable.. other things...
++	oris r8, r8, 0x77FD
+ 	ori r8, r8, 0xC000
+ 	mtspr SPRN_HID5_ESPRESSO, r8
+ 	sync
+ 
++	/* Enable HID0[IFEM] (bit 23 = 0x00000100, Instruction Fetch Enable M):
++	 * Reflect the MMU M (coherency) bit onto the 60x bus for instruction
++	 * fetches so I-fetches snoop other cores' dirty D-caches instead of
++	 * pulling stale pre-relocation lines into a core's unified L2 cache
++	 * (critical on PPC32 SVR4 where executable `blrl` at r30-4 shares a
++	 * 32-byte cache line with writable .got entries).
++	 */
++	mfspr r8, SPRN_HID0
++	ori r8, r8, 0x0100
++	mtspr SPRN_HID0, r8
++	sync
++
+ 	isync
+ 	blr
+ SYM_FUNC_END(setup_espresso)
+diff --git c/arch/powerpc/platforms/wiiu/espresso-pic.c w/arch/powerpc/platforms/wiiu/espresso-pic.c
+index 1aa5d88002..e7e444152b 100644
+--- c/arch/powerpc/platforms/wiiu/espresso-pic.c
++++ w/arch/powerpc/platforms/wiiu/espresso-pic.c
+@@ -28,7 +28,7 @@ static DEFINE_PER_CPU(struct espresso_pic *, espresso_pic_cpu);
+ 
+ static void espresso_pic_mask_and_ack(struct irq_data *d)
+ {
+-	struct espresso_pic *pic = *this_cpu_ptr(&espresso_pic_cpu);
++	struct espresso_pic *pic = *per_cpu_ptr(&espresso_pic_cpu, 0);
+ 	u32 mask = 1 << irqd_to_hwirq(d);
+ 
+ 	out_be32(&pic->icr, mask);
+@@ -37,7 +37,7 @@ static void espresso_pic_mask_and_ack(struct irq_data *d)
+ 
+ static void espresso_pic_ack(struct irq_data *d)
+ {
+-	struct espresso_pic *pic = *this_cpu_ptr(&espresso_pic_cpu);
++	struct espresso_pic *pic = *per_cpu_ptr(&espresso_pic_cpu, 0);
+ 	u32 mask = 1 << irqd_to_hwirq(d);
+ 
+ 	out_be32(&pic->icr, mask);
+@@ -45,7 +45,7 @@ static void espresso_pic_ack(struct irq_data *d)
+ 
+ static void espresso_pic_mask(struct irq_data *d)
+ {
+-	struct espresso_pic *pic = *this_cpu_ptr(&espresso_pic_cpu);
++	struct espresso_pic *pic = *per_cpu_ptr(&espresso_pic_cpu, 0);
+ 	u32 mask = 1 << irqd_to_hwirq(d);
+ 
+ 	clrbits32(&pic->imr, mask);
+@@ -53,18 +53,26 @@ static void espresso_pic_mask(struct irq_data *d)
+ 
+ static void espresso_pic_unmask(struct irq_data *d)
+ {
+-	struct espresso_pic *pic = *this_cpu_ptr(&espresso_pic_cpu);
++	struct espresso_pic *pic = *per_cpu_ptr(&espresso_pic_cpu, 0);
+ 	u32 mask = 1 << irqd_to_hwirq(d);
+ 
+ 	setbits32(&pic->imr, mask);
+ }
+ 
++static int espresso_pic_set_affinity(struct irq_data *data,
++				     const struct cpumask *dest, bool force)
++{
++	irq_data_update_effective_affinity(data, cpumask_of(0));
++	return IRQ_SET_MASK_OK;
++}
++
+ static struct irq_chip espresso_pic_chip = {
+ 	.name = "espresso-pic",
+ 	.irq_ack = espresso_pic_ack,
+ 	.irq_mask_ack = espresso_pic_mask_and_ack,
+ 	.irq_mask = espresso_pic_mask,
+ 	.irq_unmask = espresso_pic_unmask,
++	.irq_set_affinity = espresso_pic_set_affinity,
+ };
+ 
+ /*
+diff --git c/arch/powerpc/platforms/wiiu/setup.c w/arch/powerpc/platforms/wiiu/setup.c
+index c12f1ce86c..e2c9b09c44 100644
+--- c/arch/powerpc/platforms/wiiu/setup.c
++++ w/arch/powerpc/platforms/wiiu/setup.c
+@@ -9,6 +9,7 @@
+ 
+ #include <linux/kernel.h>
+ #include <linux/of_platform.h>
++#include <linux/spinlock.h>
+ 
+ #include <asm/machdep.h>
+ #include <asm/udbg.h>
+@@ -76,7 +77,7 @@ static void wiiu_do_exi_bootstub(unsigned long entry)
+ 	void __iomem *exi_iob;
+ 	int i;
+ 
+-	exi_iob = ioremap(0x08100100, 16);
++	exi_iob = ioremap(0x08100100, 0x40);
+ 	if (!exi_iob)
+ 	{
+ 		pr_err("%s: couldn't map EXI!\n", __func__);
+@@ -100,6 +101,7 @@ static void wiiu_do_exi_bootstub(unsigned long entry)
+ 
+ 	for (i = 6; i < 0x10; ++i)
+ 		iowrite32be(0, exi_iob + 4 * i);
++	iounmap(exi_iob);
+ 	printk("%s: EXI bootstub setup OK!\n", __func__);
+ }
+ 
+@@ -134,15 +136,19 @@ static int wiiu_kick_cpu(int nr)
+ 	return 0;
+ }
+ 
++static DEFINE_RAW_SPINLOCK(wiiu_scr_lock);
++
+ static void wiiu_ipi_cpu(int cpu)
+ {
+-	unsigned long scr, mask = 1 << (20 - cpu);
++	unsigned long flags, scr, mask = 1 << (20 - cpu);
+ 
++	raw_spin_lock_irqsave(&wiiu_scr_lock, flags);
+ 	if ((scr = mfspr(SPRN_SCR_ESPRESSO)), scr & mask)
+-		printk("%s: cpu %d already had ipi pending? %08lx\n", __func__, cpu, scr);
++		pr_debug("%s: cpu %d already had ipi pending? %08lx\n", __func__, cpu, scr);
+ 
+ 	while ((scr = mfspr(SPRN_SCR_ESPRESSO)), !(scr & mask))
+ 		mtspr(SPRN_SCR_ESPRESSO, scr | mask);
++	raw_spin_unlock_irqrestore(&wiiu_scr_lock, flags);
+ }
+ 
+ struct smp_ops_t espresso_smp_ops = {
+@@ -159,13 +165,16 @@ struct smp_ops_t espresso_smp_ops = {
+ DEFINE_INTERRUPT_HANDLER_ASYNC(TAUException)
+ {
+ 	unsigned int cpu = smp_processor_id();
+-	unsigned long scr, mask = 1 << (20 - cpu);
++	unsigned long flags, scr, mask = 1 << (20 - cpu);
+ 
+ 	// ack the irq
++#ifdef CONFIG_SMP
++	raw_spin_lock_irqsave(&wiiu_scr_lock, flags);
++#endif
+ 	while ((scr = mfspr(SPRN_SCR_ESPRESSO)), scr & mask)
+ 		mtspr(SPRN_SCR_ESPRESSO, scr & ~mask);
+-
+ #ifdef CONFIG_SMP
++	raw_spin_unlock_irqrestore(&wiiu_scr_lock, flags);
+ 	smp_ipi_demux();
+ #endif
+ }
+diff --git c/drivers/gpu/drm/radeon/Kconfig w/drivers/gpu/drm/radeon/Kconfig
+index f98356be0a..574345f1f4 100644
+--- c/drivers/gpu/drm/radeon/Kconfig
++++ w/drivers/gpu/drm/radeon/Kconfig
+@@ -2,7 +2,7 @@
+ 
+ config DRM_RADEON
+ 	tristate "ATI Radeon"
+-	depends on DRM && PCI && MMU
++	depends on DRM && MMU
+ 	depends on AGP || !AGP
+ 	select FW_LOADER
+ 	select DRM_DISPLAY_DP_HELPER
+diff --git c/drivers/gpu/drm/radeon/atombios_crtc.c w/drivers/gpu/drm/radeon/atombios_crtc.c
+index ade1317392..e97cbd3fa5 100644
+--- c/drivers/gpu/drm/radeon/atombios_crtc.c
++++ w/drivers/gpu/drm/radeon/atombios_crtc.c
+@@ -1537,7 +1537,7 @@ static int avivo_crtc_do_set_base(struct drm_crtc *crtc,
+ 		fb_format =
+ 		    AVIVO_D1GRPH_CONTROL_DEPTH_32BPP |
+ 		    AVIVO_D1GRPH_CONTROL_32BPP_ARGB8888;
+-#ifdef __BIG_ENDIAN
++#if defined(__BIG_ENDIAN) && !defined(CONFIG_WIIU)
+ 		fb_swap = R600_D1GRPH_SWAP_ENDIAN_32BIT;
+ #endif
+ 		break;
+diff --git c/drivers/gpu/drm/radeon/atombios_encoders.c w/drivers/gpu/drm/radeon/atombios_encoders.c
+index 7ea76fdd71..a3d1b17ede 100644
+--- c/drivers/gpu/drm/radeon/atombios_encoders.c
++++ w/drivers/gpu/drm/radeon/atombios_encoders.c
+@@ -195,6 +195,7 @@ void radeon_atom_backlight_init(struct radeon_encoder *radeon_encoder,
+ 	struct radeon_encoder_atom_dig *dig;
+ 	char bl_name[16];
+ 
++#ifdef CONFIG_PCI
+ 	/* Mac laptops with multiple GPUs use the gmux driver for backlight
+ 	 * so don't register a backlight device
+ 	 */
+@@ -202,6 +203,7 @@ void radeon_atom_backlight_init(struct radeon_encoder *radeon_encoder,
+ 	    (rdev->pdev->device == 0x6741) &&
+ 	    !dmi_match(DMI_PRODUCT_NAME, "iMac12,1"))
+ 		return;
++#endif
+ 
+ 	if (!radeon_encoder->enc_priv)
+ 		return;
+@@ -1997,6 +1999,7 @@ atombios_apply_encoder_quirks(struct drm_encoder *encoder,
+ 	struct radeon_encoder *radeon_encoder = to_radeon_encoder(encoder);
+ 	struct radeon_crtc *radeon_crtc = to_radeon_crtc(encoder->crtc);
+ 
++#ifdef CONFIG_PCI
+ 	/* Funky macbooks */
+ 	if ((rdev->pdev->device == 0x71C5) &&
+ 	    (rdev->pdev->subsystem_vendor == 0x106b) &&
+@@ -2010,6 +2013,7 @@ atombios_apply_encoder_quirks(struct drm_encoder *encoder,
+ 			WREG32(AVIVO_LVTMA_BIT_DEPTH_CONTROL, lvtma_bit_depth_control);
+ 		}
+ 	}
++#endif
+ 
+ 	/* set scaler clears this on some chips */
+ 	if (ASIC_IS_AVIVO(rdev) &&
+diff --git c/drivers/gpu/drm/radeon/ci_dpm.c w/drivers/gpu/drm/radeon/ci_dpm.c
+index b8f4dac68d..d93f5c2c9a 100644
+--- c/drivers/gpu/drm/radeon/ci_dpm.c
++++ w/drivers/gpu/drm/radeon/ci_dpm.c
+@@ -186,7 +186,7 @@ static struct ci_ps *ci_get_ps(struct radeon_ps *rps)
+ static void ci_initialize_powertune_defaults(struct radeon_device *rdev)
+ {
+ 	struct ci_power_info *pi = ci_get_pi(rdev);
+-
++#ifdef CONFIG_PCI
+ 	switch (rdev->pdev->device) {
+ 	case 0x6649:
+ 	case 0x6650:
+@@ -195,7 +195,9 @@ static void ci_initialize_powertune_defaults(struct radeon_device *rdev)
+ 	case 0x665C:
+ 	case 0x665D:
+ 	default:
++#endif
+ 		pi->powertune_defaults = &defaults_bonaire_xt;
++#ifdef CONFIG_PCI
+ 		break;
+ 	case 0x6640:
+ 	case 0x6641:
+@@ -222,7 +224,7 @@ static void ci_initialize_powertune_defaults(struct radeon_device *rdev)
+ 		pi->powertune_defaults = &defaults_bonaire_xt;
+ 		break;
+ 	}
+-
++#endif // CONFIG_PCI
+ 	pi->dte_tj_offset = 0;
+ 
+ 	pi->caps_power_containment = true;
+@@ -2463,7 +2465,7 @@ static void ci_register_patching_mc_arb(struct radeon_device *rdev,
+ 
+ 	tmp = RREG32(MC_SEQ_MISC0);
+ 	patch = ((tmp & 0x0000f00) == 0x300) ? true : false;
+-
++#ifdef CONFIG_PCI
+ 	if (patch &&
+ 	    ((rdev->pdev->device == 0x67B0) ||
+ 	     (rdev->pdev->device == 0x67B1))) {
+@@ -2477,6 +2479,7 @@ static void ci_register_patching_mc_arb(struct radeon_device *rdev,
+ 			*dram_timimg2 |= tmp2 << 16;
+ 		}
+ 	}
++#endif // CONFIG_PCI
+ }
+ 
+ 
+@@ -3305,7 +3308,7 @@ static int ci_populate_all_memory_levels(struct radeon_device *rdev)
+ 	}
+ 
+ 	pi->smc_state_table.MemoryLevel[0].EnabledForActivity = 1;
+-
++#ifdef CONFIG_PCI
+ 	if ((dpm_table->mclk_table.count >= 2) &&
+ 	    ((rdev->pdev->device == 0x67B0) || (rdev->pdev->device == 0x67B1))) {
+ 		pi->smc_state_table.MemoryLevel[1].MinVddc =
+@@ -3313,6 +3316,7 @@ static int ci_populate_all_memory_levels(struct radeon_device *rdev)
+ 		pi->smc_state_table.MemoryLevel[1].MinVddcPhases =
+ 			pi->smc_state_table.MemoryLevel[0].MinVddcPhases;
+ 	}
++#endif // CONFIG_PCI
+ 
+ 	pi->smc_state_table.MemoryLevel[0].ActivityLevel = cpu_to_be16(0x1F);
+ 
+@@ -4501,7 +4505,7 @@ static int ci_register_patching_mc_seq(struct radeon_device *rdev,
+ 
+ 	tmp = RREG32(MC_SEQ_MISC0);
+ 	patch = ((tmp & 0x0000f00) == 0x300) ? true : false;
+-
++#ifdef CONFIG_PCI
+ 	if (patch &&
+ 	    ((rdev->pdev->device == 0x67B0) ||
+ 	     (rdev->pdev->device == 0x67B1))) {
+@@ -4578,6 +4582,7 @@ static int ci_register_patching_mc_seq(struct radeon_device *rdev,
+ 		WREG32(MC_SEQ_IO_DEBUG_INDEX, 3);
+ 		WREG32(MC_SEQ_IO_DEBUG_DATA, tmp);
+ 	}
++#endif // CONFIG_PCI
+ 
+ 	return 0;
+ }
+@@ -5652,14 +5657,16 @@ int ci_dpm_init(struct radeon_device *rdev)
+ 	u8 frev, crev;
+ 	struct ci_power_info *pi;
+ 	enum pci_bus_speed speed_cap = PCI_SPEED_UNKNOWN;
++#ifdef CONFIG_PCI
+ 	struct pci_dev *root = rdev->pdev->bus->self;
++#endif
+ 	int ret;
+ 
+ 	pi = kzalloc(sizeof(struct ci_power_info), GFP_KERNEL);
+ 	if (pi == NULL)
+ 		return -ENOMEM;
+ 	rdev->pm.dpm.priv = pi;
+-
++#ifdef CONFIG_PCI
+ 	if (!pci_is_root_bus(rdev->pdev->bus))
+ 		speed_cap = pcie_get_speed_cap(root);
+ 	if (speed_cap == PCI_SPEED_UNKNOWN) {
+@@ -5676,7 +5683,7 @@ int ci_dpm_init(struct radeon_device *rdev)
+ 			pi->sys_pcie_mask = RADEON_PCIE_SPEED_25;
+ 	}
+ 	pi->force_pcie_gen = RADEON_PCIE_GEN_INVALID;
+-
++#endif
+ 	pi->pcie_gen_performance.max = RADEON_PCIE_GEN1;
+ 	pi->pcie_gen_performance.min = RADEON_PCIE_GEN3;
+ 	pi->pcie_gen_powersaving.max = RADEON_PCIE_GEN1;
+@@ -5730,13 +5737,13 @@ int ci_dpm_init(struct radeon_device *rdev)
+ 	pi->mclk_dpm_key_disabled = 0;
+ 	pi->pcie_dpm_key_disabled = 0;
+ 	pi->thermal_sclk_dpm_enabled = 0;
+-
++#ifdef CONFIG_PCI
+ 	/* mclk dpm is unstable on some R7 260X cards with the old mc ucode */
+ 	if ((rdev->pdev->device == 0x6658) &&
+ 	    (rdev->mc_fw->size == (BONAIRE_MC_UCODE_SIZE * 4))) {
+ 		pi->mclk_dpm_key_disabled = 1;
+ 	}
+-
++#endif
+ 	pi->caps_sclk_ds = true;
+ 
+ 	pi->mclk_strobe_mode_threshold = 40000;
+diff --git c/drivers/gpu/drm/radeon/cik.c w/drivers/gpu/drm/radeon/cik.c
+index 341441b241..cfdb51fd15 100644
+--- c/drivers/gpu/drm/radeon/cik.c
++++ w/drivers/gpu/drm/radeon/cik.c
+@@ -1918,12 +1918,14 @@ int ci_mc_load_microcode(struct radeon_device *rdev)
+ 		}
+ 
+ 		tmp = RREG32(MC_SEQ_MISC0);
++		#ifdef CONFIG_PCI
+ 		if ((rdev->pdev->device == 0x6649) && ((tmp & 0xff00) == 0x5600)) {
+ 			WREG32(MC_SEQ_IO_DEBUG_INDEX, 5);
+ 			WREG32(MC_SEQ_IO_DEBUG_DATA, 0x00000023);
+ 			WREG32(MC_SEQ_IO_DEBUG_INDEX, 9);
+ 			WREG32(MC_SEQ_IO_DEBUG_DATA, 0x000001f0);
+ 		}
++		#endif // CONFIG_PCI
+ 
+ 		/* load the MC ucode */
+ 		for (i = 0; i < ucode_size; i++) {
+@@ -1981,10 +1983,12 @@ static int cik_init_microcode(struct radeon_device *rdev)
+ 	switch (rdev->family) {
+ 	case CHIP_BONAIRE:
+ 		chip_name = "BONAIRE";
++#ifdef CONFIG_PCI
+ 		if ((rdev->pdev->revision == 0x80) ||
+ 		    (rdev->pdev->revision == 0x81) ||
+ 		    (rdev->pdev->device == 0x665f))
+ 			new_smc = true;
++#endif
+ 		new_chip_name = "bonaire";
+ 		pfp_req_size = CIK_PFP_UCODE_SIZE * 4;
+ 		me_req_size = CIK_ME_UCODE_SIZE * 4;
+@@ -1999,8 +2003,10 @@ static int cik_init_microcode(struct radeon_device *rdev)
+ 		break;
+ 	case CHIP_HAWAII:
+ 		chip_name = "HAWAII";
++#ifdef CONFIG_PCI
+ 		if (rdev->pdev->revision == 0x80)
+ 			new_smc = true;
++#endif
+ 		new_chip_name = "hawaii";
+ 		pfp_req_size = CIK_PFP_UCODE_SIZE * 4;
+ 		me_req_size = CIK_ME_UCODE_SIZE * 4;
+@@ -5177,8 +5183,10 @@ static void cik_gpu_pci_config_reset(struct radeon_device *rdev)
+ 	if (rdev->flags & RADEON_IS_IGP)
+ 		kv_save_regs_for_reset(rdev, &kv_save);
+ 
++#ifdef CONFIG_PCI
+ 	/* disable BM */
+ 	pci_clear_master(rdev->pdev);
++#endif
+ 	/* reset */
+ 	radeon_pci_config_reset(rdev);
+ 
+@@ -5371,8 +5379,11 @@ static int cik_mc_init(struct radeon_device *rdev)
+ 	}
+ 	rdev->mc.vram_width = numchan * chansize;
+ 	/* Could aper size report 0 ? */
++	// XXX HACK
++#ifdef CONFIG_PCI
+ 	rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
+ 	rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++#endif
+ 	/* size in MB on si */
+ 	rdev->mc.mc_vram_size = RREG32(CONFIG_MEMSIZE) * 1024ULL * 1024ULL;
+ 	rdev->mc.real_vram_size = RREG32(CONFIG_MEMSIZE) * 1024ULL * 1024ULL;
+@@ -6994,9 +7005,9 @@ static int cik_irq_init(struct radeon_device *rdev)
+ 
+ 	/* force the active interrupt state to all disabled */
+ 	cik_disable_interrupt_state(rdev);
+-
++#ifdef CONFIG_PCI
+ 	pci_set_master(rdev->pdev);
+-
++#endif
+ 	/* enable irqs */
+ 	cik_enable_interrupts(rdev);
+ 
+@@ -8279,10 +8290,12 @@ static int cik_startup(struct radeon_device *rdev)
+ 	u32 nop;
+ 	int r;
+ 
++#ifdef CONFIG_PCI
+ 	/* enable pcie gen2/3 link */
+ 	cik_pcie_gen3_enable(rdev);
+ 	/* enable aspm */
+ 	cik_program_aspm(rdev);
++#endif
+ 
+ 	/* scratch needs to be initialized before MC */
+ 	r = r600_vram_scratch_init(rdev);
+@@ -9478,7 +9491,7 @@ int cik_set_vce_clocks(struct radeon_device *rdev, u32 evclk, u32 ecclk)
+ 
+ 	return 0;
+ }
+-
++#ifdef CONFIG_PCI
+ static void cik_pcie_gen3_enable(struct radeon_device *rdev)
+ {
+ 	struct pci_dev *root = rdev->pdev->bus->self;
+@@ -9797,3 +9810,4 @@ static void cik_program_aspm(struct radeon_device *rdev)
+ 		}
+ 	}
+ }
++#endif // CONFIG_PCI
+\ No newline at end of file
+diff --git c/drivers/gpu/drm/radeon/evergreen.c w/drivers/gpu/drm/radeon/evergreen.c
+index a7f9fc2b52..215cc830f1 100644
+--- c/drivers/gpu/drm/radeon/evergreen.c
++++ w/drivers/gpu/drm/radeon/evergreen.c
+@@ -1274,6 +1274,7 @@ int evergreen_set_uvd_clocks(struct radeon_device *rdev, u32 vclk, u32 dclk)
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_PCI
+ void evergreen_fix_pci_max_read_req_size(struct radeon_device *rdev)
+ {
+ 	int readrq;
+@@ -1287,6 +1288,7 @@ void evergreen_fix_pci_max_read_req_size(struct radeon_device *rdev)
+ 	if ((v == 0) || (v == 6) || (v == 7))
+ 		pcie_set_readrq(rdev->pdev, 512);
+ }
++#endif
+ 
+ void dce4_program_fmt(struct drm_encoder *encoder)
+ {
+@@ -3270,12 +3272,14 @@ static void evergreen_gpu_init(struct radeon_device *rdev)
+ 		rdev->config.evergreen.num_ses = 1;
+ 		rdev->config.evergreen.max_pipes = 4;
+ 		rdev->config.evergreen.max_tile_pipes = 4;
++#ifdef CONFIG_PCI
+ 		if (rdev->pdev->device == 0x9648)
+ 			rdev->config.evergreen.max_simds = 3;
+ 		else if ((rdev->pdev->device == 0x9647) ||
+ 			 (rdev->pdev->device == 0x964a))
+ 			rdev->config.evergreen.max_simds = 4;
+ 		else
++#endif
+ 			rdev->config.evergreen.max_simds = 5;
+ 		rdev->config.evergreen.max_backends = 2 * rdev->config.evergreen.num_ses;
+ 		rdev->config.evergreen.max_gprs = 256;
+@@ -3397,7 +3401,9 @@ static void evergreen_gpu_init(struct radeon_device *rdev)
+ 	WREG32(SRBM_INT_CNTL, 0x1);
+ 	WREG32(SRBM_INT_ACK, 0x1);
+ 
++#ifdef CONFIG_PCI
+ 	evergreen_fix_pci_max_read_req_size(rdev);
++#endif
+ 
+ 	RREG32(MC_SHARED_CHMAP);
+ 	if ((rdev->family == CHIP_PALM) ||
+@@ -3747,8 +3753,11 @@ int evergreen_mc_init(struct radeon_device *rdev)
+ 	}
+ 	rdev->mc.vram_width = numchan * chansize;
+ 	/* Could aper size report 0 ? */
++	// XXX HACK
++#ifdef CONFIG_PCI
+ 	rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
+ 	rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++#endif
+ 	/* Setup GPU memory space */
+ 	if ((rdev->family == CHIP_PALM) ||
+ 	    (rdev->family == CHIP_SUMO) ||
+@@ -4033,8 +4042,10 @@ void evergreen_gpu_pci_config_reset(struct radeon_device *rdev)
+ 
+ 	/* set mclk/sclk to bypass */
+ 	rv770_set_clk_bypass_mode(rdev);
++#ifdef CONFIG_PCI
+ 	/* disable BM */
+ 	pci_clear_master(rdev->pdev);
++#endif
+ 	/* disable mem access */
+ 	evergreen_mc_stop(rdev, &save);
+ 	if (evergreen_mc_wait_for_idle(rdev)) {
+@@ -5004,10 +5015,12 @@ static int evergreen_startup(struct radeon_device *rdev)
+ 	struct radeon_ring *ring;
+ 	int r;
+ 
++#ifdef CONFIG_PCI
+ 	/* enable pcie gen2 link */
+ 	evergreen_pcie_gen2_enable(rdev);
+ 	/* enable aspm */
+ 	evergreen_program_aspm(rdev);
++#endif
+ 
+ 	/* scratch needs to be initialized before MC */
+ 	r = r600_vram_scratch_init(rdev);
+@@ -5323,6 +5336,7 @@ void evergreen_fini(struct radeon_device *rdev)
+ 	rdev->bios = NULL;
+ }
+ 
++#ifdef CONFIG_PCI
+ void evergreen_pcie_gen2_enable(struct radeon_device *rdev)
+ {
+ 	u32 link_width_cntl, speed_cntl;
+@@ -5535,3 +5549,4 @@ void evergreen_program_aspm(struct radeon_device *rdev)
+ 	if (pcie_lc_cntl != pcie_lc_cntl_old)
+ 		WREG32_PCIE_PORT(PCIE_LC_CNTL, pcie_lc_cntl);
+ }
++#endif // CONFIG_PCI
+\ No newline at end of file
+diff --git c/drivers/gpu/drm/radeon/kv_dpm.c w/drivers/gpu/drm/radeon/kv_dpm.c
+index f7735da07f..863ed8bca9 100644
+--- c/drivers/gpu/drm/radeon/kv_dpm.c
++++ w/drivers/gpu/drm/radeon/kv_dpm.c
+@@ -2538,11 +2538,12 @@ int kv_dpm_init(struct radeon_device *rdev)
+ 		pi->at[i] = TRINITY_AT_DFLT;
+ 
+ 	pi->sram_end = SMC_RAM_END;
+-
++#ifdef CONFIG_PCI
+ 	/* Enabling nb dpm on an asrock system prevents dpm from working */
+ 	if (rdev->pdev->subsystem_vendor == 0x1849)
+ 		pi->enable_nb_dpm = false;
+ 	else
++#endif
+ 		pi->enable_nb_dpm = true;
+ 
+ 	pi->caps_power_containment = true;
+diff --git c/drivers/gpu/drm/radeon/ni.c w/drivers/gpu/drm/radeon/ni.c
+index 4cd89fd6e9..0bf5b4024e 100644
+--- c/drivers/gpu/drm/radeon/ni.c
++++ w/drivers/gpu/drm/radeon/ni.c
+@@ -452,6 +452,7 @@ static void ni_init_golden_registers(struct radeon_device *rdev)
+ 						 (const u32)ARRAY_SIZE(cayman_golden_registers2));
+ 		break;
+ 	case CHIP_ARUBA:
++#ifdef CONFIG_PCI
+ 		if ((rdev->pdev->device == 0x9900) ||
+ 		    (rdev->pdev->device == 0x9901) ||
+ 		    (rdev->pdev->device == 0x9903) ||
+@@ -477,7 +478,9 @@ static void ni_init_golden_registers(struct radeon_device *rdev)
+ 			radeon_program_register_sequence(rdev,
+ 							 dvst_golden_registers2,
+ 							 (const u32)ARRAY_SIZE(dvst_golden_registers2));
+-		} else {
++		} else 
++#endif // CONFIG_PCI
++		{
+ 			radeon_program_register_sequence(rdev,
+ 							 scrapper_golden_registers,
+ 							 (const u32)ARRAY_SIZE(scrapper_golden_registers));
+@@ -917,6 +920,7 @@ static void cayman_gpu_init(struct radeon_device *rdev)
+ 		rdev->config.cayman.max_shader_engines = 1;
+ 		rdev->config.cayman.max_pipes_per_simd = 4;
+ 		rdev->config.cayman.max_tile_pipes = 2;
++#ifdef CONFIG_PCI
+ 		if ((rdev->pdev->device == 0x9900) ||
+ 		    (rdev->pdev->device == 0x9901) ||
+ 		    (rdev->pdev->device == 0x9905) ||
+@@ -965,7 +969,9 @@ static void cayman_gpu_init(struct radeon_device *rdev)
+ 			rdev->config.cayman.sx_max_export_size = 128;
+ 			rdev->config.cayman.sx_max_export_pos_size = 32;
+ 			rdev->config.cayman.sx_max_export_smx_size = 96;
+-		} else {
++		} else 
++#endif // CONFIG_PCI
++		{
+ 			rdev->config.cayman.max_simds_per_se = 2;
+ 			rdev->config.cayman.max_backends_per_se = 1;
+ 			rdev->config.cayman.max_hw_contexts = 4;
+@@ -1001,7 +1007,9 @@ static void cayman_gpu_init(struct radeon_device *rdev)
+ 	WREG32(SRBM_INT_CNTL, 0x1);
+ 	WREG32(SRBM_INT_ACK, 0x1);
+ 
++#ifdef CONFIG_PCI
+ 	evergreen_fix_pci_max_read_req_size(rdev);
++#endif
+ 
+ 	RREG32(MC_SHARED_CHMAP);
+ 	mc_arb_ramcfg = RREG32(MC_ARB_RAMCFG);
+@@ -2147,10 +2155,12 @@ static int cayman_startup(struct radeon_device *rdev)
+ 	struct radeon_ring *ring = &rdev->ring[RADEON_RING_TYPE_GFX_INDEX];
+ 	int r;
+ 
++#ifdef CONFIG_PCI
+ 	/* enable pcie gen2 link */
+ 	evergreen_pcie_gen2_enable(rdev);
+ 	/* enable aspm */
+ 	evergreen_program_aspm(rdev);
++#endif
+ 
+ 	/* scratch needs to be initialized before MC */
+ 	r = r600_vram_scratch_init(rdev);
+diff --git c/drivers/gpu/drm/radeon/ni_dpm.c w/drivers/gpu/drm/radeon/ni_dpm.c
+index 3e1c1a392f..1e26dbfaa8 100644
+--- c/drivers/gpu/drm/radeon/ni_dpm.c
++++ w/drivers/gpu/drm/radeon/ni_dpm.c
+@@ -4129,11 +4129,14 @@ int ni_dpm_init(struct radeon_device *rdev)
+ 
+ 	eg_pi->smu_uvd_hs = true;
+ 
++#ifdef CONFIG_PCI
+ 	if (rdev->pdev->device == 0x6707) {
+ 		pi->mclk_strobe_mode_threshold = 55000;
+ 		pi->mclk_edc_enable_threshold = 55000;
+ 		eg_pi->mclk_edc_wr_enable_threshold = 55000;
+-	} else {
++	} else 
++#endif
++	{
+ 		pi->mclk_strobe_mode_threshold = 40000;
+ 		pi->mclk_edc_enable_threshold = 40000;
+ 		eg_pi->mclk_edc_wr_enable_threshold = 40000;
+@@ -4211,6 +4214,7 @@ int ni_dpm_init(struct radeon_device *rdev)
+ 	ni_pi->cac_data.leakage_coefficients.av = 51;
+ 	ni_pi->cac_data.leakage_coefficients.bv = 2957;
+ 
++#ifdef CONFIG_PCI
+ 	switch (rdev->pdev->device) {
+ 	case 0x6700:
+ 	case 0x6701:
+@@ -4224,7 +4228,9 @@ int ni_dpm_init(struct radeon_device *rdev)
+ 	case 0x671D:
+ 	case 0x671C:
+ 	default:
++#endif
+ 		ni_pi->cac_weights = &cac_weights_cayman_pro;
++#ifdef CONFIG_PCI
+ 		break;
+ 	case 0x6704:
+ 	case 0x6706:
+@@ -4234,6 +4240,7 @@ int ni_dpm_init(struct radeon_device *rdev)
+ 		ni_pi->cac_weights = &cac_weights_cayman_le;
+ 		break;
+ 	}
++#endif
+ 
+ 	if (ni_pi->cac_weights->enable_power_containment_by_default) {
+ 		ni_pi->enable_power_containment = true;
+diff --git c/drivers/gpu/drm/radeon/r100.c w/drivers/gpu/drm/radeon/r100.c
+index 54cbfac360..c30cf82dcf 100644
+--- c/drivers/gpu/drm/radeon/r100.c
++++ w/drivers/gpu/drm/radeon/r100.c
+@@ -1233,8 +1233,10 @@ int r100_cp_init(struct radeon_device *rdev, unsigned ring_size)
+ 	WREG32(RADEON_CP_CSQ_MODE, 0x00004D4D);
+ 	WREG32(RADEON_CP_CSQ_CNTL, RADEON_CSQ_PRIBM_INDBM);
+ 
++#ifdef CONFIG_PCI
+ 	/* at this point everything should be setup correctly to enable master */
+ 	pci_set_master(rdev->pdev);
++#endif
+ 
+ 	radeon_ring_start(rdev, RADEON_RING_TYPE_GFX_INDEX, &rdev->ring[RADEON_RING_TYPE_GFX_INDEX]);
+ 	r = radeon_ring_test(rdev, RADEON_RING_TYPE_GFX_INDEX, ring);
+@@ -2577,8 +2579,10 @@ void r100_bm_disable(struct radeon_device *rdev)
+ 	WREG32(R_000030_BUS_CNTL, (tmp & 0xFFFFFFFF) | 0x00000040);
+ 	tmp = RREG32(RADEON_BUS_CNTL);
+ 	mdelay(1);
++#ifdef CONFIG_PCI
+ 	pci_clear_master(rdev->pdev);
+ 	mdelay(1);
++#endif
+ }
+ 
+ int r100_asic_reset(struct radeon_device *rdev, bool hard)
+@@ -2601,8 +2605,10 @@ int r100_asic_reset(struct radeon_device *rdev, bool hard)
+ 	WREG32(RADEON_CP_RB_RPTR_WR, 0);
+ 	WREG32(RADEON_CP_RB_WPTR, 0);
+ 	WREG32(RADEON_CP_RB_CNTL, tmp);
++#ifdef CONFIG_PCI
+ 	/* save PCI state */
+ 	pci_save_state(rdev->pdev);
++#endif
+ 	/* disable bus mastering */
+ 	r100_bm_disable(rdev);
+ 	WREG32(R_0000F0_RBBM_SOFT_RESET, S_0000F0_SOFT_RESET_SE(1) |
+@@ -2623,8 +2629,10 @@ int r100_asic_reset(struct radeon_device *rdev, bool hard)
+ 	mdelay(1);
+ 	status = RREG32(R_000E40_RBBM_STATUS);
+ 	dev_info(rdev->dev, "(%s:%d) RBBM_STATUS=0x%08X\n", __func__, __LINE__, status);
++#ifdef CONFIG_PCI
+ 	/* restore PCI & busmastering */
+ 	pci_restore_state(rdev->pdev);
++#endif
+ 	r100_enable_bm(rdev);
+ 	/* Check if GPU is idle */
+ 	if (G_000E40_SE_BUSY(status) || G_000E40_RE_BUSY(status) ||
+@@ -2651,6 +2659,7 @@ void r100_set_common_regs(struct radeon_device *rdev)
+ 	WREG32(RADEON_CAP0_TRIG_CNTL, 0);
+ 	WREG32(RADEON_CAP1_TRIG_CNTL, 0);
+ 
++#ifdef CONFIG_PCI
+ 	/* always set up dac2 on rn50 and some rv100 as lots
+ 	 * of servers seem to wire it up to a VGA port but
+ 	 * don't report it in the bios connector
+@@ -2680,6 +2689,7 @@ void r100_set_common_regs(struct radeon_device *rdev)
+ 			force_dac2 = true;
+ 		break;
+ 	}
++#endif
+ 
+ 	if (force_dac2) {
+ 		u32 disp_hw_debug = RREG32(RADEON_DISP_HW_DEBUG);
+@@ -2776,6 +2786,7 @@ static u32 r100_get_accessible_vram(struct radeon_device *rdev)
+ 		return aper_size * 2;
+ 	}
+ 
++#ifdef CONFIG_PCI
+ 	/* Older cards have all sorts of funny issues to deal with. First
+ 	 * check if it's a multifunction card by reading the PCI config
+ 	 * header type... Limit those to one aperture size
+@@ -2786,6 +2797,7 @@ static u32 r100_get_accessible_vram(struct radeon_device *rdev)
+ 		DRM_INFO("Limiting VRAM to one aperture\n");
+ 		return aper_size;
+ 	}
++#endif
+ 
+ 	/* Single function older card. We read HDP_APER_CNTL to see how the BIOS
+ 	 * have set it up. We don't write this as it's broken on some ASICs but
+@@ -2801,8 +2813,11 @@ void r100_vram_init_sizes(struct radeon_device *rdev)
+ 	u64 config_aper_size;
+ 
+ 	/* work out accessible VRAM */
++	// XXX HACK
++#ifdef CONFIG_PCI
+ 	rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
+ 	rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++#endif
+ 	rdev->mc.visible_vram_size = r100_get_accessible_vram(rdev);
+ 	/* FIXME we don't use the second aperture yet when we could use it */
+ 	if (rdev->mc.visible_vram_size > rdev->mc.aper_size)
+@@ -4123,8 +4138,14 @@ uint32_t r100_mm_rreg_slow(struct radeon_device *rdev, uint32_t reg)
+ 	uint32_t ret;
+ 
+ 	spin_lock_irqsave(&rdev->mmio_idx_lock, flags);
++	// HACK
++#ifdef CONFIG_WIIU
++	writel_be(reg, ((void __iomem *)rdev->rmmio) + RADEON_MM_INDEX);
++	ret = readl_be(((void __iomem *)rdev->rmmio) + RADEON_MM_DATA);
++#else
+ 	writel(reg, ((void __iomem *)rdev->rmmio) + RADEON_MM_INDEX);
+ 	ret = readl(((void __iomem *)rdev->rmmio) + RADEON_MM_DATA);
++#endif	
+ 	spin_unlock_irqrestore(&rdev->mmio_idx_lock, flags);
+ 	return ret;
+ }
+@@ -4134,8 +4155,14 @@ void r100_mm_wreg_slow(struct radeon_device *rdev, uint32_t reg, uint32_t v)
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&rdev->mmio_idx_lock, flags);
++	// HACK
++#ifdef CONFIG_WIIU
++	writel_be(reg, ((void __iomem *)rdev->rmmio) + RADEON_MM_INDEX);
++	writel_be(v, ((void __iomem *)rdev->rmmio) + RADEON_MM_DATA);
++#else
+ 	writel(reg, ((void __iomem *)rdev->rmmio) + RADEON_MM_INDEX);
+ 	writel(v, ((void __iomem *)rdev->rmmio) + RADEON_MM_DATA);
++#endif
+ 	spin_unlock_irqrestore(&rdev->mmio_idx_lock, flags);
+ }
+ 
+diff --git c/drivers/gpu/drm/radeon/r300.c w/drivers/gpu/drm/radeon/r300.c
+index b0c9970c2a..80f898dbc6 100644
+--- c/drivers/gpu/drm/radeon/r300.c
++++ w/drivers/gpu/drm/radeon/r300.c
+@@ -363,11 +363,15 @@ void r300_gpu_init(struct radeon_device *rdev)
+ {
+ 	uint32_t gb_tile_config, tmp;
+ 
++#ifdef CONFIG_PCI
+ 	if ((rdev->family == CHIP_R300 && rdev->pdev->device != 0x4144) ||
+ 	    (rdev->family == CHIP_R350 && rdev->pdev->device != 0x4148)) {
+ 		/* r300,r350 */
+ 		rdev->num_gb_pipes = 2;
+ 	} else {
++#else
++	{
++#endif // CONFIG_PCI
+ 		/* rv350,rv370,rv380,r300 AD, r350 AH */
+ 		rdev->num_gb_pipes = 1;
+ 	}
+@@ -431,8 +435,10 @@ int r300_asic_reset(struct radeon_device *rdev, bool hard)
+ 	WREG32(RADEON_CP_RB_RPTR_WR, 0);
+ 	WREG32(RADEON_CP_RB_WPTR, 0);
+ 	WREG32(RADEON_CP_RB_CNTL, tmp);
++#ifdef CONFIG_PCI
+ 	/* save PCI state */
+ 	pci_save_state(rdev->pdev);
++#endif
+ 	/* disable bus mastering */
+ 	r100_bm_disable(rdev);
+ 	WREG32(R_0000F0_RBBM_SOFT_RESET, S_0000F0_SOFT_RESET_VAP(1) |
+@@ -455,8 +461,10 @@ int r300_asic_reset(struct radeon_device *rdev, bool hard)
+ 	mdelay(1);
+ 	status = RREG32(R_000E40_RBBM_STATUS);
+ 	dev_info(rdev->dev, "(%s:%d) RBBM_STATUS=0x%08X\n", __func__, __LINE__, status);
++#ifdef CONFIG_PCI
+ 	/* restore PCI & busmastering */
+ 	pci_restore_state(rdev->pdev);
++#endif
+ 	r100_enable_bm(rdev);
+ 	/* Check if GPU is idle */
+ 	if (G_000E40_GA_BUSY(status) || G_000E40_VAP_BUSY(status)) {
+diff --git c/drivers/gpu/drm/radeon/r420.c w/drivers/gpu/drm/radeon/r420.c
+index b3a747a8f1..91ba1e7d22 100644
+--- c/drivers/gpu/drm/radeon/r420.c
++++ w/drivers/gpu/drm/radeon/r420.c
+@@ -103,10 +103,12 @@ void r420_pipes_init(struct radeon_device *rdev)
+ 	gb_pipe_select = RREG32(R400_GB_PIPE_SELECT);
+ 	num_pipes = ((gb_pipe_select >> 12) & 3) + 1;
+ 
++#ifdef CONFIG_PCI
+ 	/* SE chips have 1 pipe */
+ 	if ((rdev->pdev->device == 0x5e4c) ||
+ 	    (rdev->pdev->device == 0x5e4f))
+ 		num_pipes = 1;
++#endif
+ 
+ 	rdev->num_gb_pipes = num_pipes;
+ 	tmp = 0;
+diff --git c/drivers/gpu/drm/radeon/r600.c w/drivers/gpu/drm/radeon/r600.c
+index 98d075c540..46faf65b90 100644
+--- c/drivers/gpu/drm/radeon/r600.c
++++ w/drivers/gpu/drm/radeon/r600.c
+@@ -1073,6 +1073,10 @@ void r600_hpd_fini(struct radeon_device *rdev)
+  */
+ void r600_pcie_gart_tlb_flush(struct radeon_device *rdev)
+ {
++#ifdef CONFIG_WIIU
++	/* Latte GPU7 uses direct physical MEM2 addressing (no VM_CONTEXT0 GART) */
++	return;
++#else
+ 	unsigned i;
+ 	u32 tmp;
+ 
+@@ -1107,6 +1111,7 @@ void r600_pcie_gart_tlb_flush(struct radeon_device *rdev)
+ 		}
+ 		udelay(1);
+ 	}
++#endif
+ }
+ 
+ int r600_pcie_gart_init(struct radeon_device *rdev)
+@@ -1415,7 +1420,7 @@ static void r600_vram_gtt_location(struct radeon_device *rdev, struct radeon_mc
+ 			mc->vram_start = mc->gtt_end + 1;
+ 		}
+ 		mc->vram_end = mc->vram_start + mc->mc_vram_size - 1;
+-		dev_info(rdev->dev, "VRAM: %lluM 0x%08llX - 0x%08llX (%lluM used)\n",
++		dev_info(rdev->dev, "VRAM: %lluM 0x%08llX - 0x%08llX (%lluM used) (From r600_vram_gtt)\n",
+ 				mc->mc_vram_size >> 20, mc->vram_start,
+ 				mc->vram_end, mc->real_vram_size >> 20);
+ 	} else {
+@@ -1424,6 +1429,9 @@ static void r600_vram_gtt_location(struct radeon_device *rdev, struct radeon_mc
+ 			base = RREG32(MC_VM_FB_LOCATION) & 0xFFFF;
+ 			base <<= 24;
+ 		}
++		#ifdef CONFIG_WIIU
++		base = 0x80000000;
++		#endif
+ 		radeon_vram_location(rdev, &rdev->mc, base);
+ 		rdev->mc.gtt_base_align = 0;
+ 		radeon_gtt_location(rdev, mc);
+@@ -1465,11 +1473,23 @@ static int r600_mc_init(struct radeon_device *rdev)
+ 	}
+ 	rdev->mc.vram_width = numchan * chansize;
+ 	/* Could aper size report 0 ? */
++	// XXX HACK
++#ifdef CONFIG_PCI
+ 	rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
+ 	rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++#endif
++	// We probably need to fake some VRAM here for the Radeon driver - Loganius.
+ 	/* Setup GPU memory space */
++	// XXX even hackier
++#ifdef CONFIG_WIIU
++	rdev->mc.aper_base = 0x80000000;
++	rdev->mc.aper_size = 0x10000000;
++	rdev->mc.mc_vram_size = 0x10000000;
++	rdev->mc.real_vram_size = 0x10000000;
++#else
+ 	rdev->mc.mc_vram_size = RREG32(CONFIG_MEMSIZE);
+ 	rdev->mc.real_vram_size = RREG32(CONFIG_MEMSIZE);
++#endif
+ 	rdev->mc.visible_vram_size = rdev->mc.aper_size;
+ 	r600_vram_gtt_location(rdev, &rdev->mc);
+ 
+@@ -1507,6 +1527,7 @@ static int r600_mc_init(struct radeon_device *rdev)
+ int r600_vram_scratch_init(struct radeon_device *rdev)
+ {
+ 	int r;
++	drm_dbg(rdev->ddev, "entry");
+ 
+ 	if (rdev->vram_scratch.robj == NULL) {
+ 		r = radeon_bo_create(rdev, RADEON_GPU_PAGE_SIZE,
+@@ -1531,7 +1552,6 @@ int r600_vram_scratch_init(struct radeon_device *rdev)
+ 	if (r)
+ 		radeon_bo_unpin(rdev->vram_scratch.robj);
+ 	radeon_bo_unreserve(rdev->vram_scratch.robj);
+-
+ 	return r;
+ }
+ 
+@@ -1846,7 +1866,9 @@ static void r600_gpu_pci_config_reset(struct radeon_device *rdev)
+ 	if (rdev->family >= CHIP_RV770)
+ 		rv770_set_clk_bypass_mode(rdev);
+ 	/* disable BM */
++#ifdef CONFIG_PCI
+ 	pci_clear_master(rdev->pdev);
++#endif
+ 	/* disable mem access */
+ 	rv515_mc_stop(rdev, &save);
+ 	if (r600_mc_wait_for_idle(rdev)) {
+@@ -2429,6 +2451,11 @@ void r600_cp_stop(struct radeon_device *rdev)
+ 	rdev->ring[RADEON_RING_TYPE_GFX_INDEX].ready = false;
+ }
+ 
++#ifdef CONFIG_WIIU
++int wiiu_fw = 2; /* 0=RV770, 1=RV730, 2=RV710, 3=keep_cafeos */
++module_param(wiiu_fw, int, 0644);
++#endif
++
+ int r600_init_microcode(struct radeon_device *rdev)
+ {
+ 	const char *chip_name;
+@@ -2471,10 +2498,27 @@ int r600_init_microcode(struct radeon_device *rdev)
+ 		rlc_chip_name = "R600";
+ 		break;
+ 	case CHIP_RV770:
++#ifdef CONFIG_WIIU
++		if (wiiu_fw == 1) {
++			chip_name = "RV730";
++			smc_chip_name = "RV730";
++			smc_req_size = ALIGN(RV730_SMC_UCODE_SIZE, 4);
++		} else if (wiiu_fw == 2) {
++			chip_name = "RV710";
++			smc_chip_name = "RV710";
++			smc_req_size = ALIGN(RV710_SMC_UCODE_SIZE, 4);
++		} else {
++			chip_name = "RV770";
++			smc_chip_name = "RV770";
++			smc_req_size = ALIGN(RV770_SMC_UCODE_SIZE, 4);
++		}
++		rlc_chip_name = "R700";
++#else
+ 		chip_name = "RV770";
+ 		rlc_chip_name = "R700";
+ 		smc_chip_name = "RV770";
+ 		smc_req_size = ALIGN(RV770_SMC_UCODE_SIZE, 4);
++#endif
+ 		break;
+ 	case CHIP_RV730:
+ 		chip_name = "RV730";
+@@ -2874,6 +2918,11 @@ void r600_fence_ring_emit(struct radeon_device *rdev,
+ 	if (rdev->family >= CHIP_RV770)
+ 		cp_coher_cntl |= PACKET3_FULL_CACHE_ENA;
+ 
++#ifdef CONFIG_WIIU
++	/* Nintendo Latte CP executes SURFACE_SYNC on ENGINE_ME (bit 31) with poll=4 */
++	cp_coher_cntl |= (1U << 31);
++#endif
++
+ 	if (rdev->wb.use_event) {
+ 		u64 addr = rdev->fence_drv[fence->ring].gpu_addr;
+ 		/* flush read cache over gart */
+@@ -2881,7 +2930,7 @@ void r600_fence_ring_emit(struct radeon_device *rdev,
+ 		radeon_ring_write(ring, cp_coher_cntl);
+ 		radeon_ring_write(ring, 0xFFFFFFFF);
+ 		radeon_ring_write(ring, 0);
+-		radeon_ring_write(ring, 10); /* poll interval */
++		radeon_ring_write(ring, (cp_coher_cntl & (1U << 31)) ? 4 : 10); /* poll interval */
+ 		/* EVENT_WRITE_EOP - flush caches, send int */
+ 		radeon_ring_write(ring, PACKET3(PACKET3_EVENT_WRITE_EOP, 4));
+ 		radeon_ring_write(ring, EVENT_TYPE(CACHE_FLUSH_AND_INV_EVENT_TS) | EVENT_INDEX(5));
+@@ -3110,8 +3159,10 @@ static int r600_startup(struct radeon_device *rdev)
+ 	struct radeon_ring *ring;
+ 	int r;
+ 
++#ifdef CONFIG_PCI
+ 	/* enable pcie gen2 link */
+ 	r600_pcie_gen2_enable(rdev);
++#endif
+ 
+ 	/* scratch needs to be initialized before MC */
+ 	r = r600_vram_scratch_init(rdev);
+@@ -3637,6 +3688,7 @@ static void r600_disable_interrupt_state(struct radeon_device *rdev)
+ 		WREG32(DC_HPD3_INT_CONTROL, tmp);
+ 		tmp = RREG32(DC_HPD4_INT_CONTROL) & DC_HPDx_INT_POLARITY;
+ 		WREG32(DC_HPD4_INT_CONTROL, tmp);
++#ifndef CONFIG_WIIU
+ 		if (ASIC_IS_DCE32(rdev)) {
+ 			tmp = RREG32(DC_HPD5_INT_CONTROL) & DC_HPDx_INT_POLARITY;
+ 			WREG32(DC_HPD5_INT_CONTROL, tmp);
+@@ -3652,6 +3704,7 @@ static void r600_disable_interrupt_state(struct radeon_device *rdev)
+ 			tmp = RREG32(DCE3_HDMI1_AUDIO_PACKET_CONTROL) & ~HDMI0_AZ_FORMAT_WTRIG_MASK;
+ 			WREG32(DCE3_HDMI1_AUDIO_PACKET_CONTROL, tmp);
+ 		}
++#endif
+ 	} else {
+ 		WREG32(DACA_AUTODETECT_INT_CONTROL, 0);
+ 		WREG32(DACB_AUTODETECT_INT_CONTROL, 0);
+@@ -3701,7 +3754,11 @@ int r600_irq_init(struct radeon_device *rdev)
+ 	 */
+ 	interrupt_cntl &= ~IH_DUMMY_RD_OVERRIDE;
+ 	/* IH_REQ_NONSNOOP_EN=1 if ring is in non-cacheable memory, e.g., vram */
++#ifdef CONFIG_WIIU
++	interrupt_cntl |= IH_REQ_NONSNOOP_EN;
++#else
+ 	interrupt_cntl &= ~IH_REQ_NONSNOOP_EN;
++#endif
+ 	WREG32(INTERRUPT_CNTL, interrupt_cntl);
+ 
+ 	WREG32(IH_RB_BASE, rdev->ih.gpu_addr >> 8);
+@@ -3737,8 +3794,10 @@ int r600_irq_init(struct radeon_device *rdev)
+ 	else
+ 		r600_disable_interrupt_state(rdev);
+ 
++#ifdef CONFIG_PCI
+ 	/* at this point everything should be setup correctly to enable master */
+ 	pci_set_master(rdev->pdev);
++#endif
+ 
+ 	/* enable irqs */
+ 	r600_enable_interrupts(rdev);
+@@ -3788,11 +3847,15 @@ int r600_irq_set(struct radeon_device *rdev)
+ 		if (ASIC_IS_DCE32(rdev)) {
+ 			hpd5 = RREG32(DC_HPD5_INT_CONTROL) & ~DC_HPDx_INT_EN;
+ 			hpd6 = RREG32(DC_HPD6_INT_CONTROL) & ~DC_HPDx_INT_EN;
++#ifndef CONFIG_WIIU
+ 			hdmi0 = RREG32(AFMT_AUDIO_PACKET_CONTROL + DCE3_HDMI_OFFSET0) & ~AFMT_AZ_FORMAT_WTRIG_MASK;
+ 			hdmi1 = RREG32(AFMT_AUDIO_PACKET_CONTROL + DCE3_HDMI_OFFSET1) & ~AFMT_AZ_FORMAT_WTRIG_MASK;
++#endif
+ 		} else {
++#ifndef CONFIG_WIIU
+ 			hdmi0 = RREG32(HDMI0_AUDIO_PACKET_CONTROL) & ~HDMI0_AZ_FORMAT_WTRIG_MASK;
+ 			hdmi1 = RREG32(DCE3_HDMI1_AUDIO_PACKET_CONTROL) & ~HDMI0_AZ_FORMAT_WTRIG_MASK;
++#endif
+ 		}
+ 	} else {
+ 		hpd1 = RREG32(DC_HOT_PLUG_DETECT1_INT_CONTROL) & ~DC_HPDx_INT_EN;
+@@ -3884,11 +3947,15 @@ int r600_irq_set(struct radeon_device *rdev)
+ 		if (ASIC_IS_DCE32(rdev)) {
+ 			WREG32(DC_HPD5_INT_CONTROL, hpd5);
+ 			WREG32(DC_HPD6_INT_CONTROL, hpd6);
++#ifndef CONFIG_WIIU
+ 			WREG32(AFMT_AUDIO_PACKET_CONTROL + DCE3_HDMI_OFFSET0, hdmi0);
+ 			WREG32(AFMT_AUDIO_PACKET_CONTROL + DCE3_HDMI_OFFSET1, hdmi1);
++#endif
+ 		} else {
++#ifndef CONFIG_WIIU
+ 			WREG32(HDMI0_AUDIO_PACKET_CONTROL, hdmi0);
+ 			WREG32(DCE3_HDMI1_AUDIO_PACKET_CONTROL, hdmi1);
++#endif
+ 		}
+ 	} else {
+ 		WREG32(DC_HOT_PLUG_DETECT1_INT_CONTROL, hpd1);
+@@ -3918,11 +3985,15 @@ static void r600_irq_ack(struct radeon_device *rdev)
+ 		rdev->irq.stat_regs.r600.disp_int_cont = RREG32(DCE3_DISP_INTERRUPT_STATUS_CONTINUE);
+ 		rdev->irq.stat_regs.r600.disp_int_cont2 = RREG32(DCE3_DISP_INTERRUPT_STATUS_CONTINUE2);
+ 		if (ASIC_IS_DCE32(rdev)) {
++#ifndef CONFIG_WIIU
+ 			rdev->irq.stat_regs.r600.hdmi0_status = RREG32(AFMT_STATUS + DCE3_HDMI_OFFSET0);
+ 			rdev->irq.stat_regs.r600.hdmi1_status = RREG32(AFMT_STATUS + DCE3_HDMI_OFFSET1);
++#endif
+ 		} else {
++#ifndef CONFIG_WIIU
+ 			rdev->irq.stat_regs.r600.hdmi0_status = RREG32(HDMI0_STATUS);
+ 			rdev->irq.stat_regs.r600.hdmi1_status = RREG32(DCE3_HDMI1_STATUS);
++#endif
+ 		}
+ 	} else {
+ 		rdev->irq.stat_regs.r600.disp_int = RREG32(DISP_INTERRUPT_STATUS);
+@@ -4377,6 +4448,13 @@ static void r600_debugfs_mc_info_init(struct radeon_device *rdev)
+  */
+ void r600_mmio_hdp_flush(struct radeon_device *rdev)
+ {
++#ifdef CONFIG_WIIU
++	WREG32(R_005480_HDP_MEM_COHERENCY_FLUSH_CNTL, 0x1);
++	RREG32(R_005480_HDP_MEM_COHERENCY_FLUSH_CNTL);
++	WREG32(HDP_REG_COHERENCY_FLUSH_CNTL, 0x1);
++	RREG32(HDP_REG_COHERENCY_FLUSH_CNTL);
++	return;
++#endif
+ 	/* r7xx hw bug.  write to HDP_DEBUG1 followed by fb read
+ 	 * rather than write to HDP_REG_COHERENCY_FLUSH_CNTL.
+ 	 * This seems to cause problems on some AGP cards. Just use the old
+@@ -4504,9 +4582,11 @@ static void r600_pcie_gen2_enable(struct radeon_device *rdev)
+ 	if (rdev->family <= CHIP_R600)
+ 		return;
+ 
++#ifdef CONFIG_PCI
+ 	if ((rdev->pdev->bus->max_bus_speed != PCIE_SPEED_5_0GT) &&
+ 		(rdev->pdev->bus->max_bus_speed != PCIE_SPEED_8_0GT))
+ 		return;
++#endif // CONFIG_PCI
+ 
+ 	speed_cntl = RREG32_PCIE_PORT(PCIE_LC_SPEED_CNTL);
+ 	if (speed_cntl & LC_CURRENT_DATA_RATE) {
+diff --git c/drivers/gpu/drm/radeon/radeon.h w/drivers/gpu/drm/radeon/radeon.h
+index e0a02b357c..43470b8dc3 100644
+--- c/drivers/gpu/drm/radeon/radeon.h
++++ w/drivers/gpu/drm/radeon/radeon.h
+@@ -2300,7 +2300,9 @@ typedef void (*radeon_wreg_t)(struct radeon_device*, uint32_t, uint32_t);
+ struct radeon_device {
+ 	struct device			*dev;
+ 	struct drm_device		*ddev;
++#ifdef CONFIG_PCI
+ 	struct pci_dev			*pdev;
++#endif
+ #ifdef __alpha__
+ 	struct pci_controller		*hose;
+ #endif
+@@ -2445,7 +2447,6 @@ struct radeon_device {
+ bool radeon_is_px(struct drm_device *dev);
+ int radeon_device_init(struct radeon_device *rdev,
+ 		       struct drm_device *ddev,
+-		       struct pci_dev *pdev,
+ 		       uint32_t flags);
+ void radeon_device_fini(struct radeon_device *rdev);
+ int radeon_gpu_wait_for_idle(struct radeon_device *rdev);
+@@ -2459,7 +2460,12 @@ static inline uint32_t r100_mm_rreg(struct radeon_device *rdev, uint32_t reg,
+ {
+ 	/* The mmio size is 64kb at minimum. Allows the if to be optimized out. */
+ 	if ((reg < rdev->rmmio_size || reg < RADEON_MIN_MMIO_SIZE) && !always_indirect)
++		// HACK
++	#ifdef CONFIG_WIIU
++		return readl_be(((void __iomem *)rdev->rmmio) + reg);
++	#else
+ 		return readl(((void __iomem *)rdev->rmmio) + reg);
++	#endif
+ 	else
+ 		return r100_mm_rreg_slow(rdev, reg);
+ }
+@@ -2467,7 +2473,12 @@ static inline void r100_mm_wreg(struct radeon_device *rdev, uint32_t reg, uint32
+ 				bool always_indirect)
+ {
+ 	if ((reg < rdev->rmmio_size || reg < RADEON_MIN_MMIO_SIZE) && !always_indirect)
++		// HACK
++	#ifdef CONFIG_WIIU
++		writel_be(v, ((void __iomem *)rdev->rmmio) + reg);
++	#else
+ 		writel(v, ((void __iomem *)rdev->rmmio) + reg);
++	#endif
+ 	else
+ 		r100_mm_wreg_slow(rdev, reg, v);
+ }
+@@ -2596,8 +2607,12 @@ void r100_pll_errata_after_index(struct radeon_device *rdev);
+ /*
+  * ASICs helpers.
+  */
++#ifdef CONFIG_PCI
+ #define ASIC_IS_RN50(rdev) ((rdev->pdev->device == 0x515e) || \
+ 			    (rdev->pdev->device == 0x5969))
++#else
++#define ASIC_IS_RN50(rdev) (false)
++#endif
+ #define ASIC_IS_RV100(rdev) ((rdev->family == CHIP_RV100) || \
+ 		(rdev->family == CHIP_RV200) || \
+ 		(rdev->family == CHIP_RS100) || \
+@@ -2614,6 +2629,7 @@ void r100_pll_errata_after_index(struct radeon_device *rdev);
+ 		(rdev->family == CHIP_RV410) ||			\
+ 		(rdev->family == CHIP_RS400) ||			\
+ 		(rdev->family == CHIP_RS480))
++#ifdef CONFIG_PCI
+ #define ASIC_IS_X2(rdev) ((rdev->pdev->device == 0x9441) || \
+ 		(rdev->pdev->device == 0x9443) || \
+ 		(rdev->pdev->device == 0x944B) || \
+@@ -2622,6 +2638,9 @@ void r100_pll_errata_after_index(struct radeon_device *rdev);
+ 		(rdev->pdev->device == 0x950F) || \
+ 		(rdev->pdev->device == 0x689C) || \
+ 		(rdev->pdev->device == 0x689D))
++#else
++#define ASIC_IS_X2(rdev) (false)
++#endif // CONFIG_PCI
+ #define ASIC_IS_AVIVO(rdev) ((rdev->family >= CHIP_RS600))
+ #define ASIC_IS_DCE2(rdev) ((rdev->family == CHIP_RS600)  ||	\
+ 			    (rdev->family == CHIP_RS690)  ||	\
+@@ -2644,6 +2663,7 @@ void r100_pll_errata_after_index(struct radeon_device *rdev);
+ #define ASIC_IS_DCE83(rdev) ((rdev->family == CHIP_KABINI) || \
+ 			     (rdev->family == CHIP_MULLINS))
+ 
++#ifdef CONFIG_PCI
+ #define ASIC_IS_LOMBOK(rdev) ((rdev->pdev->device == 0x6849) || \
+ 			      (rdev->pdev->device == 0x6850) || \
+ 			      (rdev->pdev->device == 0x6858) || \
+@@ -2652,7 +2672,10 @@ void r100_pll_errata_after_index(struct radeon_device *rdev);
+ 			      (rdev->pdev->device == 0x6841) || \
+ 			      (rdev->pdev->device == 0x6842) || \
+ 			      (rdev->pdev->device == 0x6843))
+-
++#else
++#define ASIC_IS_LOMBOK(rdev) (false)
++#endif
++				
+ /*
+  * BIOS helpers.
+  */
+diff --git c/drivers/gpu/drm/radeon/radeon_asic.c w/drivers/gpu/drm/radeon/radeon_asic.c
+index 802b5af192..4dd3e72fdf 100644
+--- c/drivers/gpu/drm/radeon/radeon_asic.c
++++ w/drivers/gpu/drm/radeon/radeon_asic.c
+@@ -2399,6 +2399,7 @@ int radeon_asic_init(struct radeon_device *rdev)
+ 	case CHIP_RS780:
+ 	case CHIP_RS880:
+ 		rdev->asic = &rs780_asic;
++#ifdef CONFIG_PCI
+ 		/* 760G/780V/880V don't have UVD */
+ 		if ((rdev->pdev->device == 0x9616)||
+ 		    (rdev->pdev->device == 0x9611)||
+@@ -2407,6 +2408,7 @@ int radeon_asic_init(struct radeon_device *rdev)
+ 		    (rdev->pdev->device == 0x9713))
+ 			rdev->has_uvd = false;
+ 		else
++#endif
+ 			rdev->has_uvd = true;
+ 		break;
+ 	case CHIP_RV770:
+diff --git c/drivers/gpu/drm/radeon/radeon_asic.h w/drivers/gpu/drm/radeon/radeon_asic.h
+index 8f5e07834f..401b05d142 100644
+--- c/drivers/gpu/drm/radeon/radeon_asic.h
++++ w/drivers/gpu/drm/radeon/radeon_asic.h
+@@ -394,6 +394,7 @@ void r600_ih_ring_init(struct radeon_device *rdev, unsigned ring_size);
+ int r600_irq_set(struct radeon_device *rdev);
+ void r600_irq_suspend(struct radeon_device *rdev);
+ void r600_disable_interrupts(struct radeon_device *rdev);
++void r600_irq_disable(struct radeon_device *rdev);
+ void r600_rlc_stop(struct radeon_device *rdev);
+ /* r600 audio */
+ void r600_audio_fini(struct radeon_device *rdev);
+diff --git c/drivers/gpu/drm/radeon/radeon_bios.c w/drivers/gpu/drm/radeon/radeon_bios.c
+index 63bdc9f6fc..98e2644584 100644
+--- c/drivers/gpu/drm/radeon/radeon_bios.c
++++ w/drivers/gpu/drm/radeon/radeon_bios.c
+@@ -29,6 +29,7 @@
+ #include <linux/acpi.h>
+ #include <linux/pci.h>
+ #include <linux/slab.h>
++#include <linux/fs.h>
+ 
+ #include <drm/drm_device.h>
+ 
+@@ -56,6 +57,7 @@ static bool igp_read_bios_from_vram(struct radeon_device *rdev)
+ 		if (!radeon_card_posted(rdev))
+ 			return false;
+ 
++#ifdef CONFIG_PCI
+ 	rdev->bios = NULL;
+ 	vram_base = pci_resource_start(rdev->pdev, 0);
+ 	bios = ioremap(vram_base, size);
+@@ -75,6 +77,9 @@ static bool igp_read_bios_from_vram(struct radeon_device *rdev)
+ 	memcpy_fromio(rdev->bios, bios, size);
+ 	iounmap(bios);
+ 	return true;
++#else
++	return false;
++#endif // CONFIG_PCI
+ }
+ 
+ static bool radeon_read_bios(struct radeon_device *rdev)
+@@ -83,6 +88,8 @@ static bool radeon_read_bios(struct radeon_device *rdev)
+ 	size_t size;
+ 
+ 	rdev->bios = NULL;
++
++#ifdef CONFIG_PCI
+ 	/* XXX: some cards may return 0 for rom size? ddx has a workaround */
+ 	bios = pci_map_rom(rdev->pdev, &size);
+ 	if (!bios) {
+@@ -104,10 +111,14 @@ static bool radeon_read_bios(struct radeon_device *rdev)
+ 	memcpy_fromio(rdev->bios, bios, size);
+ 	pci_unmap_rom(rdev->pdev, bios);
+ 	return true;
++#else
++	return false;
++#endif // CONFIG_PCI
+ }
+ 
+ static bool radeon_read_platform_bios(struct radeon_device *rdev)
+ {
++#ifdef CONFIG_PCI
+ 	phys_addr_t rom = rdev->pdev->rom;
+ 	size_t romlen = rdev->pdev->romlen;
+ 	void __iomem *bios;
+@@ -134,9 +145,37 @@ static bool radeon_read_platform_bios(struct radeon_device *rdev)
+ 	return true;
+ free_bios:
+ 	kfree(rdev->bios);
++#endif // CONFIG_PCI
+ 	return false;
+ }
+ 
++static bool radeon_read_bios_from_file(struct radeon_device *rdev, const char* filename)
++{
++	struct file* romfile = filp_open(filename, O_RDONLY, 0);
++	struct inode *inode;
++	struct address_space *mapping;
++	size_t size;
++	loff_t pos = 0;
++	bool r = false;
++	if (!romfile) {
++		return false;
++	}
++	// Code stolen from zram_dev. -Loganius
++	mapping = romfile->f_mapping;
++	inode = mapping->host;
++	size = i_size_read(inode);
++	rdev->bios = kzalloc(size, GFP_KERNEL);
++	if (!rdev->bios) {
++		goto out;
++	}
++	if (kernel_read(romfile, rdev->bios, size, &pos) == size) {
++		r = true;
++	}
++out:
++	filp_close(romfile, NULL);
++	return r;
++}
++
+ #ifdef CONFIG_ACPI
+ /* ATRM is used to get the BIOS on the discrete cards in
+  * dual-gpu systems.
+@@ -529,9 +568,11 @@ static bool legacy_read_disabled_bios(struct radeon_device *rdev)
+ 	crtc_ext_cntl = RREG32(RADEON_CRTC_EXT_CNTL);
+ 	fp2_gen_cntl = 0;
+ 
++#ifdef CONFIG_PCI
+ 	if (rdev->pdev->device == PCI_DEVICE_ID_ATI_RADEON_QY) {
+ 		fp2_gen_cntl = RREG32(RADEON_FP2_GEN_CNTL);
+ 	}
++#endif // CONFIG_PCI
+ 
+ 	if (!(rdev->flags & RADEON_SINGLE_CRTC)) {
+ 		crtc2_gen_cntl = RREG32(RADEON_CRTC2_GEN_CNTL);
+@@ -566,9 +607,11 @@ static bool legacy_read_disabled_bios(struct radeon_device *rdev)
+ 		(RADEON_CRTC_SYNC_TRISTAT |
+ 		 RADEON_CRTC_DISPLAY_DIS)));
+ 
++#ifdef CONFIG_PCI
+ 	if (rdev->pdev->device == PCI_DEVICE_ID_ATI_RADEON_QY) {
+ 		WREG32(RADEON_FP2_GEN_CNTL, (fp2_gen_cntl & ~RADEON_FP2_ON));
+ 	}
++#endif // CONFIG_PCI
+ 
+ 	r = radeon_read_bios(rdev);
+ 
+@@ -584,9 +627,11 @@ static bool legacy_read_disabled_bios(struct radeon_device *rdev)
+ 		WREG32(RADEON_CRTC2_GEN_CNTL, crtc2_gen_cntl);
+ 	}
+ 	WREG32(RADEON_CRTC_EXT_CNTL, crtc_ext_cntl);
++#ifdef CONFIG_PCI
+ 	if (rdev->pdev->device == PCI_DEVICE_ID_ATI_RADEON_QY) {
+ 		WREG32(RADEON_FP2_GEN_CNTL, fp2_gen_cntl);
+ 	}
++#endif // CONFIG_PCI
+ 	return r;
+ }
+ 
+@@ -687,6 +732,9 @@ bool radeon_get_bios(struct radeon_device *rdev)
+ 		r = radeon_read_disabled_bios(rdev);
+ 	if (!r)
+ 		r = radeon_read_platform_bios(rdev);
++	// HACK
++	if (!r)
++		r = radeon_read_bios_from_file(rdev, "/lib/firmware/radeon/r600bios.bin");
+ 	if (!r || rdev->bios == NULL) {
+ 		DRM_ERROR("Unable to locate a BIOS ROM\n");
+ 		rdev->bios = NULL;
+diff --git c/drivers/gpu/drm/radeon/radeon_clocks.c w/drivers/gpu/drm/radeon/radeon_clocks.c
+index c594ca68e3..11a33ba0c7 100644
+--- c/drivers/gpu/drm/radeon/radeon_clocks.c
++++ w/drivers/gpu/drm/radeon/radeon_clocks.c
+@@ -104,7 +104,7 @@ uint32_t radeon_legacy_get_memory_clock(struct radeon_device *rdev)
+ static bool radeon_read_clocks_OF(struct drm_device *dev)
+ {
+ 	struct radeon_device *rdev = dev->dev_private;
+-	struct device_node *dp = rdev->pdev->dev.of_node;
++	struct device_node *dp = rdev->dev->of_node;
+ 	const u32 *val;
+ 	struct radeon_pll *p1pll = &rdev->clock.p1pll;
+ 	struct radeon_pll *p2pll = &rdev->clock.p2pll;
+@@ -189,6 +189,27 @@ void radeon_get_clock_info(struct drm_device *dev)
+ 
+ 	if (rdev->is_atom_bios)
+ 		ret = radeon_atom_get_clock_info(dev);
++#ifdef CONFIG_WIIU
++	else if (!rdev->bios) {
++		/* Nintendo Wii U Latte GPU7 fixed clocks: 550 MHz core, 800 MHz MEM2 */
++		p1pll->reference_freq = 2700;
++		p1pll->reference_div = 12;
++		p1pll->pll_in_min = 100;
++		p1pll->pll_in_max = 1350;
++		p1pll->pll_out_min = 20000;
++		p1pll->pll_out_max = 50000;
++		*p2pll = *p1pll;
++		*dcpll = *p1pll;
++		*spll = *p1pll;
++		*mpll = *p1pll;
++		rdev->clock.default_sclk = 54999;
++		rdev->clock.default_mclk = 80000;
++		rdev->clock.default_dispclk = 54999;
++		rdev->clock.max_pixel_clock = 16500;
++		rdev->clock.current_dispclk = 54999;
++		return;
++	}
++#endif
+ 	else
+ 		ret = radeon_combios_get_clock_info(dev);
+ 	if (!ret)
+diff --git c/drivers/gpu/drm/radeon/radeon_combios.c w/drivers/gpu/drm/radeon/radeon_combios.c
+index a30f36d098..37839101d3 100644
+--- c/drivers/gpu/drm/radeon/radeon_combios.c
++++ w/drivers/gpu/drm/radeon/radeon_combios.c
+@@ -893,6 +893,7 @@ struct radeon_encoder_primary_dac *radeon_combios_get_primary_dac_info(struct
+ 	}
+ 
+ 	/* quirks */
++#ifdef CONFIG_PCI
+ 	/* Radeon 7000 (RV100) */
+ 	if (((rdev->pdev->device == 0x5159) &&
+ 	    (rdev->pdev->subsystem_vendor == 0x174B) &&
+@@ -904,6 +905,7 @@ struct radeon_encoder_primary_dac *radeon_combios_get_primary_dac_info(struct
+ 		/* vbios value is bad, use the default */
+ 		found = 0;
+ 	}
++#endif
+ 
+ 	if (!found) /* fallback to defaults */
+ 		radeon_legacy_get_primary_dac_info_from_table(rdev, p_dac);
+@@ -2223,6 +2225,7 @@ static bool radeon_apply_legacy_quirks(struct drm_device *dev,
+ {
+ 	struct radeon_device *rdev = dev->dev_private;
+ 
++#ifdef CONFIG_PCI
+ 	/* Certain IBM chipset RN50s have a BIOS reporting two VGAs,
+ 	   one with VGA DDC and one with CRT2 DDC. - kill the CRT2 DDC one */
+ 	if (rdev->pdev->device == 0x515e &&
+@@ -2239,6 +2242,7 @@ static bool radeon_apply_legacy_quirks(struct drm_device *dev,
+ 		if (*legacy_connector == CONNECTOR_DVI_I_LEGACY)
+ 			return false;
+ 	}
++#endif // CONFIG_PCI
+ 
+ 	return true;
+ }
+@@ -2247,6 +2251,7 @@ static bool radeon_apply_legacy_tv_quirks(struct drm_device *dev)
+ {
+ 	struct radeon_device *rdev = dev->dev_private;
+ 
++#ifdef CONFIG_PCI
+ 	/* Acer 5102 has non-existent TV port */
+ 	if (rdev->pdev->device == 0x5975 &&
+ 	    rdev->pdev->subsystem_vendor == 0x1025 &&
+@@ -2264,6 +2269,7 @@ static bool radeon_apply_legacy_tv_quirks(struct drm_device *dev)
+ 	    rdev->pdev->subsystem_vendor == 0x1462 &&
+ 	    rdev->pdev->subsystem_device == 0x0131)
+ 		return false;
++#endif // CONFIG_PCI
+ 
+ 	return true;
+ }
+@@ -2413,6 +2419,7 @@ bool radeon_get_legacy_connector_info_from_bios(struct drm_device *dev)
+ 								   1),
+ 								  ATOM_DEVICE_CRT1_SUPPORT);
+ 				}
++#ifdef CONFIG_PCI
+ 				/* RV100 board with external TDMS bit mis-set.
+ 				 * Actually uses internal TMDS, clear the bit.
+ 				 */
+@@ -2421,6 +2428,7 @@ bool radeon_get_legacy_connector_info_from_bios(struct drm_device *dev)
+ 				    rdev->pdev->subsystem_device == 0x029A) {
+ 					tmp &= ~(1 << 4);
+ 				}
++#endif // CONFIG_PCI
+ 				if ((tmp >> 4) & 0x1) {
+ 					devices |= ATOM_DEVICE_DFP2_SUPPORT;
+ 					radeon_add_legacy_encoder(dev,
+@@ -2709,6 +2717,7 @@ void radeon_combios_get_power_modes(struct radeon_device *rdev)
+ 	} else {
+ 		/* boards with a thermal chip, but no overdrive table */
+ 
++#ifdef CONFIG_PCI
+ 		/* Asus 9600xt has an f75375 on the monid bus */
+ 		if ((rdev->pdev->device == 0x4152) &&
+ 		    (rdev->pdev->subsystem_vendor == 0x1043) &&
+@@ -2725,6 +2734,7 @@ void radeon_combios_get_power_modes(struct radeon_device *rdev)
+ 					 name, info.addr);
+ 			}
+ 		}
++#endif // CONFIG_PCI
+ 	}
+ 
+ 	if (rdev->flags & RADEON_IS_MOBILITY) {
+@@ -3367,6 +3377,7 @@ void radeon_combios_asic_init(struct drm_device *dev)
+ 		combios_write_ram_size(dev);
+ 	}
+ 
++#ifdef CONFIG_PCI
+ 	/* quirk for rs4xx HP nx6125 laptop to make it resume
+ 	 * - it hangs on resume inside the dynclk 1 table.
+ 	 */
+@@ -3405,6 +3416,7 @@ void radeon_combios_asic_init(struct drm_device *dev)
+ 	    rdev->pdev->subsystem_vendor == 0x1179 &&
+ 	    rdev->pdev->subsystem_device == 0xff31)
+ 	        return;
++#endif // CONFIG_PCI
+ 
+ 	/* DYN CLK 1 */
+ 	table = combios_get_table_offset(dev, COMBIOS_DYN_CLK_1_TABLE);
+diff --git c/drivers/gpu/drm/radeon/radeon_cs.c w/drivers/gpu/drm/radeon/radeon_cs.c
+index a6700d7278..42a9928b9c 100644
+--- c/drivers/gpu/drm/radeon/radeon_cs.c
++++ w/drivers/gpu/drm/radeon/radeon_cs.c
+@@ -130,7 +130,10 @@ static int radeon_cs_parser_relocs(struct radeon_cs_parser *p)
+ 		 * IGP chips to avoid image corruptions
+ 		 */
+ 		if (p->ring == R600_RING_TYPE_UVD_INDEX &&
+-		    (i <= 0 || pci_find_capability(p->rdev->pdev, PCI_CAP_ID_AGP) ||
++		    (i <= 0 || 
++#ifdef CONFIG_PCI
++			 pci_find_capability(p->rdev->pdev, PCI_CAP_ID_AGP) ||
++#endif
+ 		     p->rdev->family == CHIP_RS780 ||
+ 		     p->rdev->family == CHIP_RS880)) {
+ 
+diff --git c/drivers/gpu/drm/radeon/radeon_device.c w/drivers/gpu/drm/radeon/radeon_device.c
+index 3285163264..4c8d0c9f57 100644
+--- c/drivers/gpu/drm/radeon/radeon_device.c
++++ w/drivers/gpu/drm/radeon/radeon_device.c
+@@ -168,6 +168,7 @@ static void radeon_device_handle_px_quirks(struct radeon_device *rdev)
+ {
+ 	struct radeon_px_quirk *p = radeon_px_quirk_list;
+ 
++#ifdef CONFIG_PCI
+ 	/* Apply PX quirks */
+ 	while (p && p->chip_device != 0) {
+ 		if (rdev->pdev->vendor == p->chip_vendor &&
+@@ -179,6 +180,7 @@ static void radeon_device_handle_px_quirks(struct radeon_device *rdev)
+ 		}
+ 		++p;
+ 	}
++#endif
+ 
+ 	if (rdev->px_quirk_flags & RADEON_PX_QUIRK_DISABLE_PX)
+ 		rdev->flags &= ~RADEON_IS_PX;
+@@ -227,7 +229,9 @@ void radeon_program_register_sequence(struct radeon_device *rdev,
+ 
+ void radeon_pci_config_reset(struct radeon_device *rdev)
+ {
++#ifdef CONFIG_PCI
+ 	pci_write_config_dword(rdev->pdev, 0x7c, RADEON_ASIC_RESET_DATA);
++#endif
+ }
+ 
+ /**
+@@ -338,8 +342,10 @@ void radeon_scratch_free(struct radeon_device *rdev, uint32_t reg)
+ static int radeon_doorbell_init(struct radeon_device *rdev)
+ {
+ 	/* doorbell bar mapping */
++#ifdef CONFIG_PCI
+ 	rdev->doorbell.base = pci_resource_start(rdev->pdev, 2);
+ 	rdev->doorbell.size = pci_resource_len(rdev->pdev, 2);
++#endif
+ 
+ 	rdev->doorbell.num_doorbells = min_t(u32, rdev->doorbell.size / sizeof(u32), RADEON_MAX_DOORBELLS);
+ 	if (rdev->doorbell.num_doorbells == 0)
+@@ -661,13 +667,13 @@ bool radeon_card_posted(struct radeon_device *rdev)
+ 	if (rdev->family >= CHIP_BONAIRE &&
+ 	    radeon_device_is_virtual())
+ 		return false;
+-
++#ifdef CONFIG_PCI
+ 	/* required for EFI mode on macbook2,1 which uses an r5xx asic */
+ 	if (efi_enabled(EFI_BOOT) &&
+ 	    (rdev->pdev->subsystem_vendor == PCI_VENDOR_ID_APPLE) &&
+ 	    (rdev->family < CHIP_R600))
+ 		return false;
+-
++#endif
+ 	if (ASIC_IS_NODCE(rdev))
+ 		goto check_memsize;
+ 
+@@ -688,6 +694,7 @@ bool radeon_card_posted(struct radeon_device *rdev)
+ 	} else if (ASIC_IS_AVIVO(rdev)) {
+ 		reg = RREG32(AVIVO_D1CRTC_CONTROL) |
+ 		      RREG32(AVIVO_D2CRTC_CONTROL);
++		printk("%s: CRTC value: %x\n", __func__, reg);
+ 		if (reg & AVIVO_CRTC_EN) {
+ 			return true;
+ 		}
+@@ -785,10 +792,10 @@ int radeon_dummy_page_init(struct radeon_device *rdev)
+ 	rdev->dummy_page.page = alloc_page(GFP_DMA32 | GFP_KERNEL | __GFP_ZERO);
+ 	if (rdev->dummy_page.page == NULL)
+ 		return -ENOMEM;
+-	rdev->dummy_page.addr = dma_map_page(&rdev->pdev->dev, rdev->dummy_page.page,
++	rdev->dummy_page.addr = dma_map_page(rdev->dev, rdev->dummy_page.page,
+ 					0, PAGE_SIZE, DMA_BIDIRECTIONAL);
+-	if (dma_mapping_error(&rdev->pdev->dev, rdev->dummy_page.addr)) {
+-		dev_err(&rdev->pdev->dev, "Failed to DMA MAP the dummy page\n");
++	if (dma_mapping_error(rdev->dev, rdev->dummy_page.addr)) {
++		dev_err(rdev->dev, "Failed to DMA MAP the dummy page\n");
+ 		__free_page(rdev->dummy_page.page);
+ 		rdev->dummy_page.page = NULL;
+ 		return -ENOMEM;
+@@ -809,7 +816,7 @@ void radeon_dummy_page_fini(struct radeon_device *rdev)
+ {
+ 	if (rdev->dummy_page.page == NULL)
+ 		return;
+-	dma_unmap_page(&rdev->pdev->dev, rdev->dummy_page.addr, PAGE_SIZE,
++	dma_unmap_page(rdev->dev, rdev->dummy_page.addr, PAGE_SIZE,
+ 		       DMA_BIDIRECTIONAL);
+ 	__free_page(rdev->dummy_page.page);
+ 	rdev->dummy_page.page = NULL;
+@@ -1277,17 +1284,19 @@ static const struct vga_switcheroo_client_ops radeon_switcheroo_ops = {
+  */
+ int radeon_device_init(struct radeon_device *rdev,
+ 		       struct drm_device *ddev,
+-		       struct pci_dev *pdev,
+ 		       uint32_t flags)
+ {
+ 	int r, i;
+ 	int dma_bits;
+ 	bool runtime = false;
++#ifdef CONFIG_PCI
++	struct pci_device *pdev = to_pci_dev(ddev->dev);
++	rdev->pdev = pdev;
++#endif
+ 
+ 	rdev->shutdown = false;
+-	rdev->dev = &pdev->dev;
++	rdev->dev = ddev->dev;
+ 	rdev->ddev = ddev;
+-	rdev->pdev = pdev;
+ 	rdev->flags = flags;
+ 	rdev->family = flags & RADEON_FAMILY_MASK;
+ 	rdev->is_atom_bios = false;
+@@ -1299,11 +1308,14 @@ int radeon_device_init(struct radeon_device *rdev,
+ 		rdev->ring[i].idx = i;
+ 	}
+ 	rdev->fence_context = dma_fence_context_alloc(RADEON_NUM_RINGS);
+-
++#ifdef CONFIG_PCI
+ 	DRM_INFO("initializing kernel modesetting (%s 0x%04X:0x%04X 0x%04X:0x%04X 0x%02X).\n",
+ 		 radeon_family_name[rdev->family], pdev->vendor, pdev->device,
+ 		 pdev->subsystem_vendor, pdev->subsystem_device, pdev->revision);
+-
++#else
++	DRM_INFO("initializing kernel modesetting (%s).\n",
++		 radeon_family_name[rdev->family]);
++#endif
+ 	/* mutex initialization are all done here so we
+ 	 * can recall function without having locking issues */
+ 	mutex_init(&rdev->ring_lock);
+@@ -1361,7 +1373,11 @@ int radeon_device_init(struct radeon_device *rdev,
+ 	 * AGP - generally dma32 is safest
+ 	 * PCI - dma32 for legacy pci gart, 40 bits on newer asics
+ 	 */
++#ifdef CONFIG_WIIU
++	dma_bits = 32; // Is this required? - Loganius.
++#else
+ 	dma_bits = 40;
++#endif
+ 	if (rdev->flags & RADEON_IS_AGP)
+ 		dma_bits = 32;
+ 	if ((rdev->flags & RADEON_IS_PCI) &&
+@@ -1372,7 +1388,7 @@ int radeon_device_init(struct radeon_device *rdev,
+ 		dma_bits = 32;
+ #endif
+ 
+-	r = dma_set_mask_and_coherent(&rdev->pdev->dev, DMA_BIT_MASK(dma_bits));
++	r = dma_set_mask_and_coherent(rdev->dev, DMA_BIT_MASK(dma_bits));
+ 	if (r) {
+ 		pr_warn("radeon: No suitable DMA available\n");
+ 		return r;
+@@ -1393,13 +1409,21 @@ int radeon_device_init(struct radeon_device *rdev,
+ 	spin_lock_init(&rdev->rcu_idx_lock);
+ 	spin_lock_init(&rdev->didt_idx_lock);
+ 	spin_lock_init(&rdev->end_idx_lock);
++#ifdef CONFIG_PCI
+ 	if (rdev->family >= CHIP_BONAIRE) {
+-		rdev->rmmio_base = pci_resource_start(rdev->pdev, 5);
+-		rdev->rmmio_size = pci_resource_len(rdev->pdev, 5);
++		rdev->rmmio_base = pci_resource_start(pdev, 5);
++		rdev->rmmio_size = pci_resource_len(pdev, 5);
+ 	} else {
+-		rdev->rmmio_base = pci_resource_start(rdev->pdev, 2);
+-		rdev->rmmio_size = pci_resource_len(rdev->pdev, 2);
++		rdev->rmmio_base = pci_resource_start(pdev, 2);
++		rdev->rmmio_size = pci_resource_len(pdev, 2);
+ 	}
++#endif
++	//XXX HACK TEMP
++#ifdef CONFIG_WIIU
++	rdev->rmmio_base = 0x0c200000;
++	rdev->rmmio_size = 0x80000;
++#endif
++
+ 	rdev->rmmio = ioremap(rdev->rmmio_base, rdev->rmmio_size);
+ 	if (rdev->rmmio == NULL)
+ 		return -ENOMEM;
+@@ -1408,11 +1432,12 @@ int radeon_device_init(struct radeon_device *rdev,
+ 	if (rdev->family >= CHIP_BONAIRE)
+ 		radeon_doorbell_init(rdev);
+ 
++#ifdef CONFIG_PCI
+ 	/* io port mapping */
+ 	for (i = 0; i < DEVICE_COUNT_RESOURCE; i++) {
+-		if (pci_resource_flags(rdev->pdev, i) & IORESOURCE_IO) {
+-			rdev->rio_mem_size = pci_resource_len(rdev->pdev, i);
+-			rdev->rio_mem = pci_iomap(rdev->pdev, i, rdev->rio_mem_size);
++		if (pci_resource_flags(pdev, i) & IORESOURCE_IO) {
++			rdev->rio_mem_size = pci_resource_len(pdev, i);
++			rdev->rio_mem = pci_iomap(pdev, i, rdev->rio_mem_size);
+ 			break;
+ 		}
+ 	}
+@@ -1425,16 +1450,16 @@ int radeon_device_init(struct radeon_device *rdev,
+ 	/* if we have > 1 VGA cards, then disable the radeon VGA resources */
+ 	/* this will fail for cards that aren't VGA class devices, just
+ 	 * ignore it */
+-	vga_client_register(rdev->pdev, radeon_vga_set_decode);
++	vga_client_register(pdev, radeon_vga_set_decode);
+ 
+ 	if (rdev->flags & RADEON_IS_PX)
+ 		runtime = true;
+-	if (!pci_is_thunderbolt_attached(rdev->pdev))
+-		vga_switcheroo_register_client(rdev->pdev,
++	if (!pci_is_thunderbolt_attached(pdev))
++		vga_switcheroo_register_client(pdev,
+ 					       &radeon_switcheroo_ops, runtime);
+ 	if (runtime)
+ 		vga_switcheroo_init_domain_pm_ops(rdev->dev, &rdev->vga_pm_domain);
+-
++#endif // CONFIG_PCI
+ 	r = radeon_init(rdev);
+ 	if (r)
+ 		goto failed;
+@@ -1519,6 +1544,7 @@ void radeon_device_fini(struct radeon_device *rdev)
+ 	radeon_bo_evict_vram(rdev);
+ 	radeon_audio_component_fini(rdev);
+ 	radeon_fini(rdev);
++#ifdef CONFIG_PCI
+ 	if (!pci_is_thunderbolt_attached(rdev->pdev))
+ 		vga_switcheroo_unregister_client(rdev->pdev);
+ 	if (rdev->flags & RADEON_IS_PX)
+@@ -1526,6 +1552,7 @@ void radeon_device_fini(struct radeon_device *rdev)
+ 	vga_client_unregister(rdev->pdev);
+ 	if (rdev->rio_mem)
+ 		pci_iounmap(rdev->pdev, rdev->rio_mem);
++#endif // CONFIG_PCI
+ 	rdev->rio_mem = NULL;
+ 	iounmap(rdev->rmmio);
+ 	rdev->rmmio = NULL;
+diff --git c/drivers/gpu/drm/radeon/radeon_display.c w/drivers/gpu/drm/radeon/radeon_display.c
+index 8a8ffc5fc8..31ead55c2e 100644
+--- c/drivers/gpu/drm/radeon/radeon_display.c
++++ w/drivers/gpu/drm/radeon/radeon_display.c
+@@ -678,6 +678,380 @@ static const struct drm_crtc_funcs radeon_crtc_funcs = {
+ 	.get_vblank_timestamp = drm_crtc_vblank_helper_get_vblank_timestamp,
+ };
+ 
++
++#ifdef CONFIG_WIIU
++static void latte_crtc_wait_flip(struct drm_crtc *crtc)
++{
++	struct radeon_crtc *radeon_crtc = to_radeon_crtc(crtc);
++	struct radeon_device *rdev = crtc->dev->dev_private;
++	unsigned long timeout = jiffies + msecs_to_jiffies(60);
++
++	if (radeon_crtc->flip_queue)
++		flush_workqueue(radeon_crtc->flip_queue);
++
++	while (READ_ONCE(radeon_crtc->flip_status) != RADEON_FLIP_NONE &&
++	       time_before(jiffies, timeout))
++		usleep_range(1000, 2000);
++
++	if (READ_ONCE(radeon_crtc->flip_status) == RADEON_FLIP_SUBMITTED)
++		radeon_crtc_handle_flip(rdev, radeon_crtc->crtc_id);
++
++	if (radeon_crtc->flip_queue)
++		flush_workqueue(radeon_crtc->flip_queue);
++}
++
++static int latte_crtc_do_set_base(struct drm_crtc *crtc,
++				  struct drm_framebuffer *fb,
++				  int x, int y, int atomic)
++{
++	struct radeon_crtc *radeon_crtc = to_radeon_crtc(crtc);
++	struct drm_device *dev = crtc->dev;
++	struct radeon_device *rdev = dev->dev_private;
++	struct drm_framebuffer *target_fb;
++	struct drm_gem_object *obj;
++	struct radeon_bo *rbo;
++	uint64_t fb_location;
++	uint32_t fb_format, fb_pitch_pixels, tiling_flags;
++	uint32_t fb_swap = R600_D1GRPH_SWAP_ENDIAN_NONE;
++	u32 off = radeon_crtc->crtc_offset;
++	int r;
++
++	if (!atomic && !crtc->primary->fb)
++		return 0;
++	if (!atomic)
++		latte_crtc_wait_flip(crtc);
++	target_fb = atomic ? fb : crtc->primary->fb;
++	if (!target_fb)
++		return 0;
++
++	obj = target_fb->obj[0];
++	rbo = gem_to_radeon_bo(obj);
++	r = radeon_bo_reserve(rbo, false);
++	if (unlikely(r != 0))
++		return r;
++	if (atomic) {
++		fb_location = radeon_bo_gpu_offset(rbo);
++	} else {
++		r = radeon_bo_pin_restricted(rbo, RADEON_GEM_DOMAIN_VRAM, 0, &fb_location);
++		if (unlikely(r != 0)) {
++			radeon_bo_unreserve(rbo);
++			return -EINVAL;
++		}
++	}
++	radeon_bo_get_tiling_flags(rbo, &tiling_flags, NULL);
++	radeon_bo_unreserve(rbo);
++
++	switch (target_fb->format->format) {
++	case DRM_FORMAT_RGB565:
++		fb_format = AVIVO_D1GRPH_CONTROL_DEPTH_16BPP |
++			    AVIVO_D1GRPH_CONTROL_16BPP_RGB565;
++#ifdef __BIG_ENDIAN
++		fb_swap = R600_D1GRPH_SWAP_ENDIAN_16BIT;
++#endif
++		break;
++	case DRM_FORMAT_XRGB8888:
++	case DRM_FORMAT_ARGB8888:
++	default:
++		fb_format = AVIVO_D1GRPH_CONTROL_DEPTH_32BPP |
++			    AVIVO_D1GRPH_CONTROL_32BPP_ARGB8888;
++#if defined(__BIG_ENDIAN) && !defined(CONFIG_WIIU)
++		fb_swap = R600_D1GRPH_SWAP_ENDIAN_32BIT;
++#endif
++		break;
++	}
++
++	if (rdev->family >= CHIP_R600) {
++		if (tiling_flags & RADEON_TILING_MACRO)
++			fb_format |= R600_D1GRPH_ARRAY_MODE_2D_TILED_THIN1;
++		else if (tiling_flags & RADEON_TILING_MICRO)
++			fb_format |= R600_D1GRPH_ARRAY_MODE_1D_TILED_THIN1;
++		else
++			fb_format |= R600_D1GRPH_ARRAY_MODE_LINEAR_ALIGNED;
++	} else {
++		if (tiling_flags & RADEON_TILING_MACRO)
++			fb_format |= AVIVO_D1GRPH_MACRO_ADDRESS_MODE;
++		else if (tiling_flags & RADEON_TILING_MICRO)
++			fb_format |= AVIVO_D1GRPH_TILED;
++	}
++
++	fb_pitch_pixels = target_fb->pitches[0] / target_fb->format->cpp[0];
++
++	WREG32(AVIVO_D1CRTC_CONTROL + off, AVIVO_CRTC_EN);
++	WREG32(AVIVO_D1CRTC_BLANK_CONTROL + off, 0);
++	if (radeon_crtc->crtc_id == 0) {
++		WREG32(R700_D1GRPH_PRIMARY_SURFACE_ADDRESS_HIGH, upper_32_bits(fb_location));
++		WREG32(R700_D1GRPH_SECONDARY_SURFACE_ADDRESS_HIGH, upper_32_bits(fb_location));
++	} else {
++		WREG32(R700_D2GRPH_PRIMARY_SURFACE_ADDRESS_HIGH, upper_32_bits(fb_location));
++		WREG32(R700_D2GRPH_SECONDARY_SURFACE_ADDRESS_HIGH, upper_32_bits(fb_location));
++	}
++	WREG32(AVIVO_D1GRPH_CONTROL + off, fb_format);
++	WREG32(R600_D1GRPH_SWAP_CONTROL + off, fb_swap);
++	WREG32(AVIVO_D1GRPH_SURFACE_OFFSET_X + off, 0);
++	WREG32(AVIVO_D1GRPH_SURFACE_OFFSET_Y + off, 0);
++	WREG32(AVIVO_D1GRPH_X_START + off, 0);
++	WREG32(AVIVO_D1GRPH_Y_START + off, 0);
++	WREG32(AVIVO_D1GRPH_X_END + off, target_fb->width);
++	WREG32(AVIVO_D1GRPH_Y_END + off, target_fb->height);
++	WREG32(AVIVO_D1GRPH_PITCH + off, fb_pitch_pixels);
++	if (radeon_crtc->crtc_id == 1) {
++		/* Keep D2 scaler bypassed at native 854x480 for DRH H.264 encoder */
++		WREG32(0x6d90, 0); /* D2SCL_SCALER_ENABLE */
++		WREG32(0x6d98, 0); /* D2SCL_TAP_CONTROL */
++		WREG32(0x6d80, 0); /* D2MODE_VIEWPORT_START */
++		WREG32(0x6d84, (target_fb->width << 16) | target_fb->height);
++		WREG32(0x6da4, 0); /* D2MODE_EXT_OVERSCAN_LEFT_RIGHT */
++		WREG32(0x6da8, 0); /* D2MODE_EXT_OVERSCAN_TOP_BOTTOM */
++	}
++	WREG32(AVIVO_D1GRPH_ENABLE + off, 1);
++	WREG32(AVIVO_D1GRPH_PRIMARY_SURFACE_ADDRESS + off, (u32)fb_location);
++	WREG32(AVIVO_D1GRPH_SECONDARY_SURFACE_ADDRESS + off, (u32)fb_location);
++	WREG32(AVIVO_D1GRPH_UPDATE + off, 0);
++
++	if (!atomic && fb && fb != crtc->primary->fb) {
++		rbo = gem_to_radeon_bo(fb->obj[0]);
++		r = radeon_bo_reserve(rbo, false);
++		if (likely(r == 0)) {
++			radeon_bo_unpin(rbo);
++			radeon_bo_unreserve(rbo);
++		}
++	}
++
++	radeon_crtc->enabled = true;
++	return 0;
++}
++
++static void latte_crtc_dpms(struct drm_crtc *crtc, int mode)
++{
++	struct radeon_crtc *radeon_crtc = to_radeon_crtc(crtc);
++	struct radeon_device *rdev = crtc->dev->dev_private;
++	u32 off = radeon_crtc->crtc_offset;
++
++	switch (mode) {
++	case DRM_MODE_DPMS_ON:
++		radeon_crtc->enabled = true;
++		WREG32(AVIVO_D1CRTC_CONTROL + off, AVIVO_CRTC_EN);
++		WREG32(AVIVO_D1CRTC_BLANK_CONTROL + off, 0);
++		WREG32(AVIVO_D1GRPH_ENABLE + off, 1);
++		drm_crtc_vblank_on(crtc);
++		break;
++	default:
++		/* Drain any in-flight 60 FPS page flip while vblank IRQ is still live */
++		if (radeon_crtc->enabled)
++			latte_crtc_wait_flip(crtc);
++		/* Blank CRTC and stop GRPH VRAM scanout before disabling vblank / unpinning */
++		WREG32(AVIVO_D1CRTC_BLANK_CONTROL + off, (1 << 8));
++		WREG32(AVIVO_D1GRPH_ENABLE + off, 0);
++		(void)RREG32(AVIVO_D1GRPH_ENABLE + off);
++		if (radeon_crtc->enabled)
++			msleep(20);
++		drm_crtc_vblank_off(crtc);
++		radeon_crtc->enabled = false;
++		break;
++	}
++}
++
++static void latte_crtc_prepare(struct drm_crtc *crtc)
++{
++	latte_crtc_dpms(crtc, DRM_MODE_DPMS_ON);
++}
++
++static void latte_crtc_commit(struct drm_crtc *crtc)
++{
++	latte_crtc_dpms(crtc, DRM_MODE_DPMS_ON);
++}
++
++static int latte_crtc_mode_set(struct drm_crtc *crtc,
++			       struct drm_display_mode *mode,
++			       struct drm_display_mode *adjusted_mode,
++			       int x, int y, struct drm_framebuffer *old_fb)
++{
++	struct radeon_crtc *radeon_crtc = to_radeon_crtc(crtc);
++
++	radeon_crtc->base.mode = *mode;
++	return latte_crtc_do_set_base(crtc, old_fb, x, y, 0);
++}
++
++static int latte_crtc_mode_set_base(struct drm_crtc *crtc, int x, int y,
++				    struct drm_framebuffer *old_fb)
++{
++	return latte_crtc_do_set_base(crtc, old_fb, x, y, 0);
++}
++
++static int latte_crtc_mode_set_base_atomic(struct drm_crtc *crtc,
++					   struct drm_framebuffer *fb,
++					   int x, int y, enum mode_set_atomic state)
++{
++	return latte_crtc_do_set_base(crtc, fb, x, y, 1);
++}
++
++static void latte_crtc_disable(struct drm_crtc *crtc)
++{
++	latte_crtc_dpms(crtc, DRM_MODE_DPMS_OFF);
++	if (crtc->primary->fb) {
++		struct radeon_bo *rbo = gem_to_radeon_bo(crtc->primary->fb->obj[0]);
++		if (radeon_bo_reserve(rbo, false) == 0) {
++			if (rbo->tbo.pin_count > 0)
++				radeon_bo_unpin(rbo);
++			radeon_bo_unreserve(rbo);
++		}
++	}
++}
++
++static const struct drm_crtc_helper_funcs latte_crtc_helper_funcs = {
++	.dpms = latte_crtc_dpms,
++	.prepare = latte_crtc_prepare,
++	.mode_set = latte_crtc_mode_set,
++	.mode_set_base = latte_crtc_mode_set_base,
++	.mode_set_base_atomic = latte_crtc_mode_set_base_atomic,
++	.commit = latte_crtc_commit,
++	.disable = latte_crtc_disable,
++	.get_scanout_position = radeon_get_crtc_scanout_position,
++};
++
++static void radeon_latte_init_crtc(struct drm_device *dev,
++				   struct radeon_crtc *radeon_crtc)
++{
++	radeon_crtc->crtc_offset = (radeon_crtc->crtc_id == 0) ? 0 : (AVIVO_D2CRTC_H_TOTAL - AVIVO_D1CRTC_H_TOTAL);
++	drm_crtc_helper_add(&radeon_crtc->base, &latte_crtc_helper_funcs);
++}
++
++static void latte_encoder_dpms(struct drm_encoder *encoder, int mode) {}
++static void latte_encoder_prepare(struct drm_encoder *encoder) {}
++static void latte_encoder_commit(struct drm_encoder *encoder) {}
++static void latte_encoder_mode_set(struct drm_encoder *encoder,
++				   struct drm_display_mode *mode,
++				   struct drm_display_mode *adjusted_mode) {}
++
++static const struct drm_encoder_helper_funcs latte_encoder_helper_funcs = {
++	.dpms = latte_encoder_dpms,
++	.prepare = latte_encoder_prepare,
++	.mode_set = latte_encoder_mode_set,
++	.commit = latte_encoder_commit,
++};
++
++static const struct drm_encoder_funcs latte_encoder_funcs = {
++	.destroy = drm_encoder_cleanup,
++};
++
++static enum drm_connector_status latte_connector_detect(struct drm_connector *connector, bool force)
++{
++	return connector_status_connected;
++}
++
++static int latte_connector_get_modes(struct drm_connector *connector)
++{
++	struct drm_display_mode *m720, *m1080, *mdrc;
++	int count = 0;
++
++	if (connector->connector_type == DRM_MODE_CONNECTOR_LVDS) {
++		/* Exact 854x480@60 mode (drm_cvt_mode would round 854 down to 848!) */
++		mdrc = drm_mode_create(connector->dev);
++		if (mdrc) {
++			mdrc->clock = 33000;
++			mdrc->hdisplay = 854;
++			mdrc->hsync_start = 870;
++			mdrc->hsync_end = 910;
++			mdrc->htotal = 1000;
++			mdrc->vdisplay = 480;
++			mdrc->vsync_start = 483;
++			mdrc->vsync_end = 489;
++			mdrc->vtotal = 550;
++			mdrc->flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC;
++			mdrc->type = DRM_MODE_TYPE_PREFERRED | DRM_MODE_TYPE_DRIVER;
++			drm_mode_set_name(mdrc);
++			drm_mode_probed_add(connector, mdrc);
++			count++;
++		}
++		return count;
++	}
++
++	m720 = drm_cvt_mode(connector->dev, 1280, 720, 60, false, false, false);
++	if (m720) {
++		m720->type |= DRM_MODE_TYPE_PREFERRED | DRM_MODE_TYPE_DRIVER;
++		drm_mode_probed_add(connector, m720);
++		count++;
++	}
++	m1080 = drm_cvt_mode(connector->dev, 1920, 1080, 60, false, false, false);
++	if (m1080) {
++		m1080->type |= DRM_MODE_TYPE_DRIVER;
++		drm_mode_probed_add(connector, m1080);
++		count++;
++	}
++	return count;
++}
++
++static struct drm_encoder *latte_connector_best_encoder(struct drm_connector *connector)
++{
++	struct drm_encoder *encoder;
++	drm_connector_for_each_possible_encoder(connector, encoder)
++		return encoder;
++	return NULL;
++}
++
++static const struct drm_connector_helper_funcs latte_connector_helper_funcs = {
++	.get_modes = latte_connector_get_modes,
++	.best_encoder = latte_connector_best_encoder,
++};
++
++static const struct drm_connector_funcs latte_connector_funcs = {
++	.dpms = drm_helper_connector_dpms,
++	.detect = latte_connector_detect,
++	.fill_modes = drm_helper_probe_single_connector_modes,
++	.destroy = drm_connector_cleanup,
++};
++
++static bool radeon_latte_setup_enc_conn(struct drm_device *dev)
++{
++	struct radeon_encoder *radeon_encoder;
++	struct radeon_connector *radeon_connector;
++
++	radeon_encoder = kzalloc(sizeof(*radeon_encoder), GFP_KERNEL);
++	if (!radeon_encoder)
++		return false;
++	radeon_encoder->encoder_id = ENCODER_OBJECT_ID_INTERNAL_UNIPHY;
++	radeon_encoder->devices = ATOM_DEVICE_DFP1_SUPPORT;
++	radeon_encoder->base.possible_crtcs = 1;
++	drm_encoder_init(dev, &radeon_encoder->base, &latte_encoder_funcs,
++			 DRM_MODE_ENCODER_TMDS, NULL);
++	drm_encoder_helper_add(&radeon_encoder->base, &latte_encoder_helper_funcs);
++
++	radeon_connector = kzalloc(sizeof(*radeon_connector), GFP_KERNEL);
++	if (!radeon_connector)
++		return false;
++	radeon_connector->connector_id = 0;
++	radeon_connector->devices = ATOM_DEVICE_DFP1_SUPPORT;
++	drm_connector_init(dev, &radeon_connector->base, &latte_connector_funcs,
++			   DRM_MODE_CONNECTOR_HDMIA);
++	drm_connector_helper_add(&radeon_connector->base, &latte_connector_helper_funcs);
++	drm_connector_attach_encoder(&radeon_connector->base, &radeon_encoder->base);
++	drm_connector_register(&radeon_connector->base);
++
++	/* Second display head: D2CRTC/D2GRPH -> DRH 854x480 GamePad screen */
++	radeon_encoder = kzalloc(sizeof(*radeon_encoder), GFP_KERNEL);
++	if (!radeon_encoder)
++		return true;
++	radeon_encoder->encoder_id = ENCODER_OBJECT_ID_INTERNAL_LVTM1;
++	radeon_encoder->devices = ATOM_DEVICE_LCD1_SUPPORT;
++	radeon_encoder->base.possible_crtcs = (1 << 1);
++	drm_encoder_init(dev, &radeon_encoder->base, &latte_encoder_funcs,
++			 DRM_MODE_ENCODER_LVDS, NULL);
++	drm_encoder_helper_add(&radeon_encoder->base, &latte_encoder_helper_funcs);
++
++	radeon_connector = kzalloc(sizeof(*radeon_connector), GFP_KERNEL);
++	if (!radeon_connector)
++		return true;
++	radeon_connector->connector_id = 1;
++	radeon_connector->devices = ATOM_DEVICE_LCD1_SUPPORT;
++	drm_connector_init(dev, &radeon_connector->base, &latte_connector_funcs,
++			   DRM_MODE_CONNECTOR_LVDS);
++	drm_connector_helper_add(&radeon_connector->base, &latte_connector_helper_funcs);
++	drm_connector_attach_encoder(&radeon_connector->base, &radeon_encoder->base);
++	drm_connector_register(&radeon_connector->base);
++	return true;
++}
++#endif
++
+ static void radeon_crtc_init(struct drm_device *dev, int index)
+ {
+ 	struct radeon_device *rdev = dev->dev_private;
+@@ -709,8 +1083,13 @@ static void radeon_crtc_init(struct drm_device *dev, int index)
+ 	dev->mode_config.cursor_width = radeon_crtc->max_cursor_width;
+ 	dev->mode_config.cursor_height = radeon_crtc->max_cursor_height;
+ 
++
+ 	if (rdev->is_atom_bios && (ASIC_IS_AVIVO(rdev) || radeon_r4xx_atom))
+ 		radeon_atombios_init_crtc(dev, radeon_crtc);
++#ifdef CONFIG_WIIU
++	else if (!rdev->is_atom_bios && ASIC_IS_AVIVO(rdev))
++		radeon_latte_init_crtc(dev, radeon_crtc);
++#endif
+ 	else
+ 		radeon_legacy_init_crtc(dev, radeon_crtc);
+ }
+@@ -857,6 +1236,11 @@ static bool radeon_setup_enc_conn(struct drm_device *dev)
+ 				ret = radeon_get_legacy_connector_info_from_table(dev);
+ 		}
+ 	} else {
++#ifdef CONFIG_WIIU
++		if (ASIC_IS_AVIVO(rdev))
++			ret = radeon_latte_setup_enc_conn(dev);
++		else
++#endif
+ 		if (!ASIC_IS_AVIVO(rdev))
+ 			ret = radeon_get_legacy_connector_info_from_table(dev);
+ 	}
+@@ -1601,6 +1985,9 @@ int radeon_modeset_init(struct radeon_device *rdev)
+ 	rdev_to_drm(rdev)->mode_config.prefer_shadow = 1;
+ 
+ 	rdev_to_drm(rdev)->mode_config.fb_modifiers_not_supported = true;
++#ifdef CONFIG_WIIU
++	rdev_to_drm(rdev)->mode_config.quirk_addfb_prefer_host_byte_order = true;
++#endif
+ 
+ 	ret = radeon_modeset_create_props(rdev);
+ 	if (ret) {
+@@ -1608,10 +1995,11 @@ int radeon_modeset_init(struct radeon_device *rdev)
+ 	}
+ 
+ 	/* init i2c buses */
+-	radeon_i2c_init(rdev);
++	if (rdev->bios)
++		radeon_i2c_init(rdev);
+ 
+ 	/* check combios for a valid hardcoded EDID - Sun servers */
+-	if (!rdev->is_atom_bios) {
++	if (rdev->bios && !rdev->is_atom_bios) {
+ 		/* check for hardcoded EDID in BIOS */
+ 		radeon_combios_check_hardcoded_edid(rdev);
+ 	}
+@@ -1634,10 +2022,12 @@ int radeon_modeset_init(struct radeon_device *rdev)
+ 	}
+ 
+ 	/* initialize hpd */
+-	radeon_hpd_init(rdev);
++	if (rdev->bios)
++		radeon_hpd_init(rdev);
+ 
+ 	/* setup afmt */
+-	radeon_afmt_init(rdev);
++	if (rdev->bios)
++		radeon_afmt_init(rdev);
+ 
+ 	drm_kms_helper_poll_init(rdev_to_drm(rdev));
+ 
+diff --git c/drivers/gpu/drm/radeon/radeon_drv.c w/drivers/gpu/drm/radeon/radeon_drv.c
+index 7bf0816414..bbac4279ff 100644
+--- c/drivers/gpu/drm/radeon/radeon_drv.c
++++ w/drivers/gpu/drm/radeon/radeon_drv.c
+@@ -247,14 +247,16 @@ int radeon_cik_support = 1;
+ MODULE_PARM_DESC(cik_support, "CIK support (1 = enabled (default), 0 = disabled)");
+ module_param_named(cik_support, radeon_cik_support, int, 0444);
+ 
++static const struct drm_driver kms_driver;
++
++#ifdef CONFIG_PCI
++
+ static struct pci_device_id pciidlist[] = {
+ 	radeon_PCI_IDS
+ };
+ 
+ MODULE_DEVICE_TABLE(pci, pciidlist);
+ 
+-static const struct drm_driver kms_driver;
+-
+ static int radeon_pci_probe(struct pci_dev *pdev,
+ 			    const struct pci_device_id *ent)
+ {
+@@ -464,6 +466,20 @@ static int radeon_pmops_runtime_idle(struct device *dev)
+ 	return 1;
+ }
+ 
++static const struct dev_pm_ops radeon_pm_ops = {
++	.suspend = radeon_pmops_suspend,
++	.resume = radeon_pmops_resume,
++	.freeze = radeon_pmops_freeze,
++	.thaw = radeon_pmops_thaw,
++	.poweroff = radeon_pmops_freeze,
++	.restore = radeon_pmops_resume,
++	.runtime_suspend = radeon_pmops_runtime_suspend,
++	.runtime_resume = radeon_pmops_runtime_resume,
++	.runtime_idle = radeon_pmops_runtime_idle,
++};
++
++#endif // CONFIG_PCI
++
+ long radeon_drm_ioctl(struct file *filp,
+ 		      unsigned int cmd, unsigned long arg)
+ {
+@@ -497,18 +513,6 @@ static long radeon_kms_compat_ioctl(struct file *filp, unsigned int cmd, unsigne
+ }
+ #endif
+ 
+-static const struct dev_pm_ops radeon_pm_ops = {
+-	.suspend = radeon_pmops_suspend,
+-	.resume = radeon_pmops_resume,
+-	.freeze = radeon_pmops_freeze,
+-	.thaw = radeon_pmops_thaw,
+-	.poweroff = radeon_pmops_freeze,
+-	.restore = radeon_pmops_resume,
+-	.runtime_suspend = radeon_pmops_runtime_suspend,
+-	.runtime_resume = radeon_pmops_runtime_resume,
+-	.runtime_idle = radeon_pmops_runtime_idle,
+-};
+-
+ static const struct file_operations radeon_driver_kms_fops = {
+ 	.owner = THIS_MODULE,
+ 	.open = drm_open,
+@@ -589,6 +593,8 @@ static const struct drm_driver kms_driver = {
+ 	.patchlevel = KMS_DRIVER_PATCHLEVEL,
+ };
+ 
++#ifdef CONFIG_PCI
++
+ static struct pci_driver radeon_kms_pci_driver = {
+ 	.name = DRIVER_NAME,
+ 	.id_table = pciidlist,
+@@ -622,6 +628,59 @@ static void __exit radeon_module_exit(void)
+ module_init(radeon_module_init);
+ module_exit(radeon_module_exit);
+ 
++#endif
++
++static int radeon_platform_probe(struct platform_device *pdev)
++{
++	struct drm_device *dev;
++	unsigned long load_flags = CHIP_RV770;
++	int ret;
++
++	dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
++
++	dev = drm_dev_alloc(&kms_driver, &pdev->dev);
++	if (IS_ERR(dev))
++		return PTR_ERR(dev);
++
++	platform_set_drvdata(pdev, dev);
++
++	ret = drm_dev_register(dev, load_flags);
++	if (ret)
++		goto err_free;
++
++	radeon_fbdev_setup(dev->dev_private);
++	return 0;
++
++err_free:
++	drm_dev_put(dev);
++	return ret;
++}
++
++static int radeon_platform_remove(struct platform_device *pdev)
++{
++	struct drm_device *dev = platform_get_drvdata(pdev);
++
++	drm_dev_unregister(dev);
++	drm_dev_put(dev);
++	return 0;
++}
++
++static const struct of_device_id radeon_of_match[] = {
++	{ .compatible = "nintendo,latte-gpu7", },
++	{},
++};
++MODULE_DEVICE_TABLE(of, radeon_of_match);
++
++static struct platform_driver radeon_driver = {
++	.probe = radeon_platform_probe,
++	.remove = radeon_platform_remove,
++	.driver = {
++		.name = "radeon",
++		.of_match_table = radeon_of_match,
++	},
++};
++module_platform_driver(radeon_driver);
++
+ MODULE_AUTHOR(DRIVER_AUTHOR);
+ MODULE_DESCRIPTION(DRIVER_DESC);
+ MODULE_LICENSE("GPL and additional rights");
+diff --git c/drivers/gpu/drm/radeon/radeon_encoders.c w/drivers/gpu/drm/radeon/radeon_encoders.c
+index bb908f1252..bbd9af0c7e 100644
+--- c/drivers/gpu/drm/radeon/radeon_encoders.c
++++ w/drivers/gpu/drm/radeon/radeon_encoders.c
+@@ -174,6 +174,7 @@ static void radeon_encoder_add_backlight(struct radeon_encoder *radeon_encoder,
+ 	} else if (radeon_backlight == 1) {
+ 		use_bl = true;
+ 	} else if (radeon_backlight == -1) {
++#ifdef CONFIG_PCI
+ 		/* Quirks */
+ 		/* Amilo Xi 2550 only works with acpi bl */
+ 		if ((rdev->pdev->device == 0x9583) &&
+@@ -187,6 +188,7 @@ static void radeon_encoder_add_backlight(struct radeon_encoder *radeon_encoder,
+ 			use_bl = false;
+ #endif
+ 		else
++#endif // CONFIG_PCI
+ 			use_bl = true;
+ 	}
+ 
+diff --git c/drivers/gpu/drm/radeon/radeon_fbdev.c w/drivers/gpu/drm/radeon/radeon_fbdev.c
+index fb70de2954..aec22d5769 100644
+--- c/drivers/gpu/drm/radeon/radeon_fbdev.c
++++ w/drivers/gpu/drm/radeon/radeon_fbdev.c
+@@ -303,7 +303,7 @@ static void radeon_fbdev_client_unregister(struct drm_client_dev *client)
+ 	struct radeon_device *rdev = dev->dev_private;
+ 
+ 	if (fb_helper->info) {
+-		vga_switcheroo_client_fb_set(rdev->pdev, NULL);
++		//vga_switcheroo_client_fb_set(rdev->pdev, NULL);
+ 		drm_helper_force_disable_all(dev);
+ 		drm_fb_helper_unregister_info(fb_helper);
+ 	} else {
+@@ -342,7 +342,7 @@ static int radeon_fbdev_client_hotplug(struct drm_client_dev *client)
+ 	if (ret)
+ 		goto err_drm_fb_helper_fini;
+ 
+-	vga_switcheroo_client_fb_set(rdev->pdev, fb_helper->info);
++	//vga_switcheroo_client_fb_set(rdev->pdev, fb_helper->info);
+ 
+ 	return 0;
+ 
+diff --git c/drivers/gpu/drm/radeon/radeon_gart.c w/drivers/gpu/drm/radeon/radeon_gart.c
+index 4bb242437f..62402753e2 100644
+--- c/drivers/gpu/drm/radeon/radeon_gart.c
++++ w/drivers/gpu/drm/radeon/radeon_gart.c
+@@ -72,7 +72,7 @@ int radeon_gart_table_ram_alloc(struct radeon_device *rdev)
+ {
+ 	void *ptr;
+ 
+-	ptr = dma_alloc_coherent(&rdev->pdev->dev, rdev->gart.table_size,
++	ptr = dma_alloc_coherent(rdev->dev, rdev->gart.table_size,
+ 				 &rdev->gart.table_addr, GFP_KERNEL);
+ 	if (!ptr)
+ 		return -ENOMEM;
+@@ -109,7 +109,7 @@ void radeon_gart_table_ram_free(struct radeon_device *rdev)
+ 			      rdev->gart.table_size >> PAGE_SHIFT);
+ 	}
+ #endif
+-	dma_free_coherent(&rdev->pdev->dev, rdev->gart.table_size,
++	dma_free_coherent(rdev->dev, rdev->gart.table_size,
+ 			  (void *)rdev->gart.ptr, rdev->gart.table_addr);
+ 	rdev->gart.ptr = NULL;
+ 	rdev->gart.table_addr = 0;
+diff --git c/drivers/gpu/drm/radeon/radeon_irq_kms.c w/drivers/gpu/drm/radeon/radeon_irq_kms.c
+index 9961251b44..20e6fb19d6 100644
+--- c/drivers/gpu/drm/radeon/radeon_irq_kms.c
++++ w/drivers/gpu/drm/radeon/radeon_irq_kms.c
+@@ -28,6 +28,7 @@
+ 
+ #include <linux/pci.h>
+ #include <linux/pm_runtime.h>
++#include <linux/platform_device.h>
+ 
+ #include <drm/drm_device.h>
+ #include <drm/drm_drv.h>
+@@ -219,12 +220,20 @@ static int radeon_irq_install(struct radeon_device *rdev, int irq)
+ static void radeon_irq_uninstall(struct radeon_device *rdev)
+ {
+ 	struct drm_device *dev = rdev_to_drm(rdev);
++#ifdef CONFIG_WIIU
++	struct platform_device *platdev = to_platform_device(rdev->dev);
++
++	radeon_driver_irq_uninstall_kms(dev);
++	free_irq(platform_get_irq(platdev, 0), dev);
++#else
+ 	struct pci_dev *pdev = to_pci_dev(dev->dev);
+ 
+ 	radeon_driver_irq_uninstall_kms(dev);
+ 	free_irq(pdev->irq, dev);
++#endif
+ }
+ 
++#ifdef CONFIG_PCI
+ /**
+  * radeon_msi_ok - asic specific msi checks
+  *
+@@ -306,6 +315,11 @@ static bool radeon_msi_ok(struct radeon_device *rdev)
+ 
+ 	return true;
+ }
++#else 
++static bool radeon_msi_ok(struct radeon_device *rdev) {
++	return false;
++}
++#endif // CONFIG_PCI
+ 
+ /**
+  * radeon_irq_kms_init - init driver interrupt info
+@@ -318,6 +332,7 @@ static bool radeon_msi_ok(struct radeon_device *rdev)
+ int radeon_irq_kms_init(struct radeon_device *rdev)
+ {
+ 	int r = 0;
++	struct platform_device *platdev = to_platform_device(rdev->dev);
+ 
+ 	spin_lock_init(&rdev->irq.lock);
+ 
+@@ -332,6 +347,7 @@ int radeon_irq_kms_init(struct radeon_device *rdev)
+ 	/* enable msi */
+ 	rdev->msi_enabled = 0;
+ 
++#ifdef CONFIG_PCI
+ 	if (radeon_msi_ok(rdev)) {
+ 		int ret = pci_enable_msi(rdev->pdev);
+ 		if (!ret) {
+@@ -339,13 +355,16 @@ int radeon_irq_kms_init(struct radeon_device *rdev)
+ 			dev_info(rdev->dev, "radeon: using MSI.\n");
+ 		}
+ 	}
++#endif // CONFIG_PCI
+ 
+ 	INIT_DELAYED_WORK(&rdev->hotplug_work, radeon_hotplug_work_func);
+ 	INIT_WORK(&rdev->dp_work, radeon_dp_work_func);
+ 	INIT_WORK(&rdev->audio_work, r600_audio_update_hdmi);
+ 
+ 	rdev->irq.installed = true;
+-	r = radeon_irq_install(rdev, rdev->pdev->irq);
++	// XXX temp hack
++	// Ideally what we should do is get it from OF/the device tree (somehow) -Loganius.
++	r = radeon_irq_install(rdev, platform_get_irq(platdev, 0));//rdev->pdev->irq);
+ 	if (r) {
+ 		rdev->irq.installed = false;
+ 		flush_delayed_work(&rdev->hotplug_work);
+@@ -368,8 +387,10 @@ void radeon_irq_kms_fini(struct radeon_device *rdev)
+ 	if (rdev->irq.installed) {
+ 		radeon_irq_uninstall(rdev);
+ 		rdev->irq.installed = false;
++#ifdef CONFIG_PCI
+ 		if (rdev->msi_enabled)
+ 			pci_disable_msi(rdev->pdev);
++#endif
+ 		flush_delayed_work(&rdev->hotplug_work);
+ 	}
+ }
+diff --git c/drivers/gpu/drm/radeon/radeon_kms.c w/drivers/gpu/drm/radeon/radeon_kms.c
+index a16590c624..93a22716a3 100644
+--- c/drivers/gpu/drm/radeon/radeon_kms.c
++++ w/drivers/gpu/drm/radeon/radeon_kms.c
+@@ -41,6 +41,12 @@
+ #include "radeon_drv.h"
+ #include "radeon_kms.h"
+ 
++#ifdef CONFIG_WIIU
++#include <linux/moduleparam.h>
++static u32 wiiu_devid = 0x9540; /* RV710-class (192 threads, 4 hw contexts) */
++module_param(wiiu_devid, uint, 0644);
++#endif
++
+ #if defined(CONFIG_VGA_SWITCHEROO)
+ bool radeon_has_atpx(void);
+ #else
+@@ -103,7 +109,9 @@ void radeon_driver_unload_kms(struct drm_device *dev)
+  */
+ int radeon_driver_load_kms(struct drm_device *dev, unsigned long flags)
+ {
++#ifdef CONFIG_PCI
+ 	struct pci_dev *pdev = to_pci_dev(dev->dev);
++#endif
+ 	struct radeon_device *rdev;
+ 	int r, acpi_status;
+ 
+@@ -117,6 +125,7 @@ int radeon_driver_load_kms(struct drm_device *dev, unsigned long flags)
+ 	rdev->hose = pdev->sysdata;
+ #endif
+ 
++#ifdef CONFIG_PCI
+ 	if (pci_find_capability(pdev, PCI_CAP_ID_AGP))
+ 		rdev->agp = radeon_agp_head_init(dev);
+ 	if (rdev->agp) {
+@@ -140,6 +149,7 @@ int radeon_driver_load_kms(struct drm_device *dev, unsigned long flags)
+ 	    ((flags & RADEON_IS_IGP) == 0) &&
+ 	    !pci_is_thunderbolt_attached(pdev))
+ 		flags |= RADEON_IS_PX;
++#endif
+ 
+ 	/* radeon_device_init should report only fatal error
+ 	 * like memory allocation failure or iomapping failure,
+@@ -147,7 +157,7 @@ int radeon_driver_load_kms(struct drm_device *dev, unsigned long flags)
+ 	 * properly initialize the GPU MC controller and permit
+ 	 * VRAM allocation
+ 	 */
+-	r = radeon_device_init(rdev, dev, pdev, flags);
++	r = radeon_device_init(rdev, dev, flags);
+ 	if (r) {
+ 		dev_err(dev->dev, "Fatal error during GPU init\n");
+ 		goto out;
+@@ -251,7 +261,11 @@ int radeon_info_ioctl(struct drm_device *dev, void *data, struct drm_file *filp)
+ 
+ 	switch (info->request) {
+ 	case RADEON_INFO_DEVICE_ID:
++#ifdef CONFIG_PCI
+ 		*value = to_pci_dev(dev->dev)->device;
++#else
++		*value = wiiu_devid;
++#endif
+ 		break;
+ 	case RADEON_INFO_NUM_GB_PIPES:
+ 		*value = rdev->num_gb_pipes;
+diff --git c/drivers/gpu/drm/radeon/radeon_legacy_encoders.c w/drivers/gpu/drm/radeon/radeon_legacy_encoders.c
+index c4350ac2b3..e924d79478 100644
+--- c/drivers/gpu/drm/radeon/radeon_legacy_encoders.c
++++ w/drivers/gpu/drm/radeon/radeon_legacy_encoders.c
+@@ -966,11 +966,13 @@ static void radeon_legacy_tmds_ext_mode_set(struct drm_encoder *encoder,
+ 
+ 		/* XXX: these are oem specific */
+ 		if (ASIC_IS_R300(rdev)) {
++#ifdef CONFIG_PCI
+ 			if ((rdev->pdev->device == 0x4850) &&
+ 			    (rdev->pdev->subsystem_vendor == 0x1028) &&
+ 			    (rdev->pdev->subsystem_device == 0x2001)) /* Dell Inspiron 8600 */
+ 				fp2_gen_cntl |= R300_FP2_DVO_CLOCK_MODE_SINGLE;
+ 			else
++#endif // CONFIG_PCI
+ 				fp2_gen_cntl |= RADEON_FP2_PAD_FLOP_EN | R300_FP2_DVO_CLOCK_MODE_SINGLE;
+ 
+ 			/*if (mode->clock > 165000)
+diff --git c/drivers/gpu/drm/radeon/radeon_object.c w/drivers/gpu/drm/radeon/radeon_object.c
+index 6f3c9a20a2..fe6976fc36 100644
+--- c/drivers/gpu/drm/radeon/radeon_object.c
++++ w/drivers/gpu/drm/radeon/radeon_object.c
+@@ -77,6 +77,14 @@ void radeon_ttm_placement_from_domain(struct radeon_bo *rbo, u32 domain)
+ {
+ 	u32 c = 0, i;
+ 
++#ifdef CONFIG_WIIU
++	/* Latte GPU7 has no PCIe GART (VM_CONTEXT0 is unimplemented);
++	 * redirect all GPU-visible GTT placements to direct physical VRAM (MEM2).
++	 */
++	if (domain & RADEON_GEM_DOMAIN_GTT)
++		domain = (domain & ~RADEON_GEM_DOMAIN_GTT) | RADEON_GEM_DOMAIN_VRAM;
++#endif
++
+ 	rbo->placement.placement = rbo->placements;
+ 	rbo->placement.busy_placement = rbo->placements;
+ 	if (domain & RADEON_GEM_DOMAIN_VRAM) {
+@@ -137,7 +145,6 @@ int radeon_bo_create(struct radeon_device *rdev,
+ 	enum ttm_bo_type type;
+ 	unsigned long page_align = roundup(byte_align, PAGE_SIZE) >> PAGE_SHIFT;
+ 	int r;
+-
+ 	size = ALIGN(size, PAGE_SIZE);
+ 
+ 	if (kernel) {
+@@ -157,6 +164,10 @@ int radeon_bo_create(struct radeon_device *rdev,
+ 	bo->surface_reg = -1;
+ 	INIT_LIST_HEAD(&bo->list);
+ 	INIT_LIST_HEAD(&bo->va);
++#ifdef CONFIG_WIIU
++	if (domain & RADEON_GEM_DOMAIN_GTT)
++		domain = (domain & ~RADEON_GEM_DOMAIN_GTT) | RADEON_GEM_DOMAIN_VRAM;
++#endif
+ 	bo->initial_domain = domain & (RADEON_GEM_DOMAIN_VRAM |
+ 				       RADEON_GEM_DOMAIN_GTT |
+ 				       RADEON_GEM_DOMAIN_CPU);
+@@ -198,7 +209,6 @@ int radeon_bo_create(struct radeon_device *rdev,
+ 	if (!drm_arch_can_wc_memory())
+ 		bo->flags &= ~RADEON_GEM_GTT_WC;
+ #endif
+-
+ 	radeon_ttm_placement_from_domain(bo, domain);
+ 	/* Kernel allocation are uninterruptible */
+ 	down_read(&rdev->pm.mclk_lock);
+@@ -282,6 +292,11 @@ int radeon_bo_pin_restricted(struct radeon_bo *bo, u32 domain, u64 max_offset,
+ 	if (radeon_ttm_tt_has_userptr(bo->rdev, bo->tbo.ttm))
+ 		return -EPERM;
+ 
++#ifdef CONFIG_WIIU
++	if (domain & RADEON_GEM_DOMAIN_GTT)
++		domain = (domain & ~RADEON_GEM_DOMAIN_GTT) | RADEON_GEM_DOMAIN_VRAM;
++#endif
++
+ 	if (bo->tbo.pin_count) {
+ 		ttm_bo_pin(&bo->tbo);
+ 		if (gpu_addr)
+diff --git c/drivers/gpu/drm/radeon/radeon_pm.c w/drivers/gpu/drm/radeon/radeon_pm.c
+index 66fe9fb920..e99713718b 100644
+--- c/drivers/gpu/drm/radeon/radeon_pm.c
++++ w/drivers/gpu/drm/radeon/radeon_pm.c
+@@ -1496,7 +1496,7 @@ int radeon_pm_init(struct radeon_device *rdev)
+ {
+ 	struct radeon_dpm_quirk *p = radeon_dpm_quirk_list;
+ 	bool disable_dpm = false;
+-
++#ifdef CONFIG_PCI
+ 	/* Apply dpm quirks */
+ 	while (p && p->chip_device != 0) {
+ 		if (rdev->pdev->vendor == p->chip_vendor &&
+@@ -1508,7 +1508,7 @@ int radeon_pm_init(struct radeon_device *rdev)
+ 		}
+ 		++p;
+ 	}
+-
++#endif // CONFIG_PCI
+ 	/* enable dpm on rv6xx+ */
+ 	switch (rdev->family) {
+ 	case CHIP_RV610:
+diff --git c/drivers/gpu/drm/radeon/radeon_ttm.c w/drivers/gpu/drm/radeon/radeon_ttm.c
+index 065a09e799..f8e2d4ca3f 100644
+--- c/drivers/gpu/drm/radeon/radeon_ttm.c
++++ w/drivers/gpu/drm/radeon/radeon_ttm.c
+@@ -100,6 +100,14 @@ static void radeon_evict_flags(struct ttm_buffer_object *bo,
+ 	rbo = container_of(bo, struct radeon_bo, tbo);
+ 	switch (bo->resource->mem_type) {
+ 	case TTM_PL_VRAM:
++#ifdef CONFIG_WIIU
++		/* Latte GPU7 has no PCIe GART; radeon_ttm_placement_from_domain()
++		 * redirects RADEON_GEM_DOMAIN_GTT back to TTM_PL_VRAM, which would
++		 * recurse infinitely in ttm_mem_evict_first() -> ttm_bo_mem_space().
++		 * Evict directly to system memory instead.
++		 */
++		radeon_ttm_placement_from_domain(rbo, RADEON_GEM_DOMAIN_CPU);
++#else
+ 		if (rbo->rdev->ring[radeon_copy_ring_index(rbo->rdev)].ready == false)
+ 			radeon_ttm_placement_from_domain(rbo, RADEON_GEM_DOMAIN_CPU);
+ 		else if (rbo->rdev->mc.visible_vram_size < rbo->rdev->mc.real_vram_size &&
+@@ -127,6 +135,7 @@ static void radeon_evict_flags(struct ttm_buffer_object *bo,
+ 			}
+ 		} else
+ 			radeon_ttm_placement_from_domain(rbo, RADEON_GEM_DOMAIN_GTT);
++#endif
+ 		break;
+ 	case TTM_PL_TT:
+ 	default:
+@@ -236,14 +245,18 @@ static int radeon_bo_move(struct ttm_buffer_object *bo, bool evict,
+ 		     new_mem->mem_type == TTM_PL_VRAM) ||
+ 		    (old_mem->mem_type == TTM_PL_VRAM &&
+ 		     new_mem->mem_type == TTM_PL_SYSTEM)) {
++#ifdef CONFIG_WIIU
++			r = -ENODEV;
++#else
+ 			hop->fpfn = 0;
+ 			hop->lpfn = 0;
+ 			hop->mem_type = TTM_PL_TT;
+ 			hop->flags = 0;
+ 			return -EMULTIHOP;
++#endif
++		} else {
++			r = radeon_move_blit(bo, evict, new_mem, old_mem);
+ 		}
+-
+-		r = radeon_move_blit(bo, evict, new_mem, old_mem);
+ 	} else {
+ 		r = -ENODEV;
+ 	}
+@@ -288,7 +301,12 @@ static int radeon_ttm_io_mem_reserve(struct ttm_device *bdev, struct ttm_resourc
+ 			return -EINVAL;
+ 		mem->bus.offset += rdev->mc.aper_base;
+ 		mem->bus.is_iomem = true;
++#ifdef CONFIG_WIIU
++		/* Strictly ordered non-cached guarded mapping for Espresso->MEM2->Latte coherency */
++		mem->bus.caching = ttm_uncached;
++#else
+ 		mem->bus.caching = ttm_write_combined;
++#endif
+ #ifdef __alpha__
+ 		/*
+ 		 * Alpha: use bus.addr to hold the ioremap() return,
+@@ -692,7 +710,7 @@ int radeon_ttm_init(struct radeon_device *rdev)
+ 			       rdev_to_drm(rdev)->anon_inode->i_mapping,
+ 			       rdev_to_drm(rdev)->vma_offset_manager,
+ 			       rdev->need_swiotlb,
+-			       dma_addressing_limited(&rdev->pdev->dev));
++			       dma_addressing_limited(rdev->dev));
+ 	if (r) {
+ 		DRM_ERROR("failed initializing buffer object driver(%d).\n", r);
+ 		return r;
+diff --git c/drivers/gpu/drm/radeon/rs600.c w/drivers/gpu/drm/radeon/rs600.c
+index fa4cc2a185..47d6c98c79 100644
+--- c/drivers/gpu/drm/radeon/rs600.c
++++ w/drivers/gpu/drm/radeon/rs600.c
+@@ -481,10 +481,12 @@ int rs600_asic_reset(struct radeon_device *rdev, bool hard)
+ 	WREG32(RADEON_CP_RB_RPTR_WR, 0);
+ 	WREG32(RADEON_CP_RB_WPTR, 0);
+ 	WREG32(RADEON_CP_RB_CNTL, tmp);
++#ifdef CONFIG_PCI
+ 	pci_save_state(rdev->pdev);
+ 	/* disable bus mastering */
+ 	pci_clear_master(rdev->pdev);
+ 	mdelay(1);
++#endif
+ 	/* reset GA+VAP */
+ 	WREG32(R_0000F0_RBBM_SOFT_RESET, S_0000F0_SOFT_RESET_VAP(1) |
+ 					S_0000F0_SOFT_RESET_GA(1));
+@@ -510,8 +512,10 @@ int rs600_asic_reset(struct radeon_device *rdev, bool hard)
+ 	mdelay(1);
+ 	status = RREG32(R_000E40_RBBM_STATUS);
+ 	dev_info(rdev->dev, "(%s:%d) RBBM_STATUS=0x%08X\n", __func__, __LINE__, status);
++#ifdef CONFIG_PCI
+ 	/* restore PCI & busmastering */
+ 	pci_restore_state(rdev->pdev);
++#endif
+ 	/* Check if GPU is idle */
+ 	if (G_000E40_GA_BUSY(status) || G_000E40_VAP_BUSY(status)) {
+ 		dev_err(rdev->dev, "failed to reset GPU\n");
+@@ -881,8 +885,11 @@ static void rs600_mc_init(struct radeon_device *rdev)
+ {
+ 	u64 base;
+ 
++	// XXX HACK
++#ifdef CONFIG_PCI
+ 	rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
+ 	rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++#endif
+ 	rdev->mc.vram_is_ddr = true;
+ 	rdev->mc.vram_width = 128;
+ 	rdev->mc.real_vram_size = RREG32(RADEON_CONFIG_MEMSIZE);
+diff --git c/drivers/gpu/drm/radeon/rs690.c w/drivers/gpu/drm/radeon/rs690.c
+index 016eb49928..06a35fada5 100644
+--- c/drivers/gpu/drm/radeon/rs690.c
++++ w/drivers/gpu/drm/radeon/rs690.c
+@@ -158,8 +158,11 @@ static void rs690_mc_init(struct radeon_device *rdev)
+ 	rdev->mc.vram_width = 128;
+ 	rdev->mc.real_vram_size = RREG32(RADEON_CONFIG_MEMSIZE);
+ 	rdev->mc.mc_vram_size = rdev->mc.real_vram_size;
++	// XXX HACK
++#ifdef CONFIG_PCI
+ 	rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
+ 	rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++#endif
+ 	rdev->mc.visible_vram_size = rdev->mc.aper_size;
+ 	base = RREG32_MC(R_000100_MCCFG_FB_LOCATION);
+ 	base = G_000100_MC_FB_START(base) << 16;
+diff --git c/drivers/gpu/drm/radeon/rs780_dpm.c w/drivers/gpu/drm/radeon/rs780_dpm.c
+index 24ad124091..0df55ac887 100644
+--- c/drivers/gpu/drm/radeon/rs780_dpm.c
++++ w/drivers/gpu/drm/radeon/rs780_dpm.c
+@@ -226,6 +226,7 @@ static void rs780_voltage_scaling_init(struct radeon_device *rdev)
+ 	u32 fv_throt_pwm_fb_div_range[3];
+ 	u32 fv_throt_pwm_range[4];
+ 
++#ifdef CONFIG_PCI
+ 	if (rdev->pdev->device == 0x9614) {
+ 		fv_throt_pwm_fb_div_range[0] = RS780D_FVTHROTPWMFBDIVRANGEREG0_DFLT;
+ 		fv_throt_pwm_fb_div_range[1] = RS780D_FVTHROTPWMFBDIVRANGEREG1_DFLT;
+@@ -235,7 +236,9 @@ static void rs780_voltage_scaling_init(struct radeon_device *rdev)
+ 		fv_throt_pwm_fb_div_range[0] = RS880D_FVTHROTPWMFBDIVRANGEREG0_DFLT;
+ 		fv_throt_pwm_fb_div_range[1] = RS880D_FVTHROTPWMFBDIVRANGEREG1_DFLT;
+ 		fv_throt_pwm_fb_div_range[2] = RS880D_FVTHROTPWMFBDIVRANGEREG2_DFLT;
+-	} else {
++	} else 
++#endif
++	{
+ 		fv_throt_pwm_fb_div_range[0] = RS780_FVTHROTPWMFBDIVRANGEREG0_DFLT;
+ 		fv_throt_pwm_fb_div_range[1] = RS780_FVTHROTPWMFBDIVRANGEREG1_DFLT;
+ 		fv_throt_pwm_fb_div_range[2] = RS780_FVTHROTPWMFBDIVRANGEREG2_DFLT;
+diff --git c/drivers/gpu/drm/radeon/rv515.c w/drivers/gpu/drm/radeon/rv515.c
+index 19a26d85e0..794475849b 100644
+--- c/drivers/gpu/drm/radeon/rv515.c
++++ w/drivers/gpu/drm/radeon/rv515.c
+@@ -372,7 +372,9 @@ void rv515_mc_resume(struct radeon_device *rdev, struct rv515_mc_save *save)
+ 		WREG32(R_006118_D1GRPH_SECONDARY_SURFACE_ADDRESS + crtc_offsets[i],
+ 		       (u32)rdev->mc.vram_start);
+ 	}
++#ifndef CONFIG_WIIU
+ 	WREG32(R_000310_VGA_MEMORY_BASE_ADDRESS, (u32)rdev->mc.vram_start);
++#endif
+ 
+ 	/* unlock regs and wait for update */
+ 	for (i = 0; i < rdev->num_crtc; i++) {
+@@ -431,10 +433,12 @@ void rv515_mc_resume(struct radeon_device *rdev, struct rv515_mc_save *save)
+ 			}
+ 		}
+ 	}
++#ifndef CONFIG_WIIU
+ 	/* Unlock vga access */
+ 	WREG32(R_000328_VGA_HDP_CONTROL, save->vga_hdp_control);
+ 	mdelay(1);
+ 	WREG32(R_000300_VGA_RENDER_CONTROL, save->vga_render_control);
++#endif
+ }
+ 
+ static void rv515_mc_program(struct radeon_device *rdev)
+diff --git c/drivers/gpu/drm/radeon/rv770.c w/drivers/gpu/drm/radeon/rv770.c
+index 7d4b0bf591..162635efb7 100644
+--- c/drivers/gpu/drm/radeon/rv770.c
++++ w/drivers/gpu/drm/radeon/rv770.c
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <linux/firmware.h>
++#include <linux/moduleparam.h>
+ #include <linux/pci.h>
+ #include <linux/slab.h>
+ 
+@@ -711,6 +712,13 @@ static const u32 rv740_mgcg_init[] = {
+ 
+ static void rv770_init_golden_registers(struct radeon_device *rdev)
+ {
++#ifdef CONFIG_WIIU
++	/* Cafe OS already initialized Latte's golden/clock-gating registers;
++	 * desktop RV770 MGCG writes 10-SIMD / PC clock-gating registers that
++	 * break Latte's 4-SIMD GPU7 / MC / DCE.
++	 */
++	return;
++#endif
+ 	switch (rdev->family) {
+ 	case CHIP_RV770:
+ 		radeon_program_register_sequence(rdev,
+@@ -719,11 +727,13 @@ static void rv770_init_golden_registers(struct radeon_device *rdev)
+ 		radeon_program_register_sequence(rdev,
+ 						 r7xx_golden_dyn_gpr_registers,
+ 						 (const u32)ARRAY_SIZE(r7xx_golden_dyn_gpr_registers));
++#ifdef CONFIG_PCI
+ 		if (rdev->pdev->device == 0x994e)
+ 			radeon_program_register_sequence(rdev,
+ 							 rv770ce_golden_registers,
+ 							 (const u32)ARRAY_SIZE(rv770ce_golden_registers));
+ 		else
++#endif
+ 			radeon_program_register_sequence(rdev,
+ 							 rv770_golden_registers,
+ 							 (const u32)ARRAY_SIZE(rv770_golden_registers));
+@@ -1007,7 +1017,6 @@ static void rv770_mc_program(struct radeon_device *rdev)
+ 	struct rv515_mc_save save;
+ 	u32 tmp;
+ 	int i, j;
+-
+ 	/* Initialize HDP */
+ 	for (i = 0, j = 0; i < 32; i++, j += 0x18) {
+ 		WREG32((0x2c14 + j), 0x00000000);
+@@ -1021,53 +1030,63 @@ static void rv770_mc_program(struct radeon_device *rdev)
+ 	 */
+ 	tmp = RREG32(HDP_DEBUG1);
+ 
+-	rv515_mc_stop(rdev, &save);
+-	if (r600_mc_wait_for_idle(rdev)) {
+-		dev_warn(rdev->dev, "Wait for MC idle timedout !\n");
+-	}
+-	/* Lockout access through VGA aperture*/
+-	WREG32(VGA_HDP_CONTROL, VGA_MEMORY_DISABLE);
+-	/* Update configuration */
+-	if (rdev->flags & RADEON_IS_AGP) {
+-		if (rdev->mc.vram_start < rdev->mc.gtt_start) {
+-			/* VRAM before AGP */
+-			WREG32(MC_VM_SYSTEM_APERTURE_LOW_ADDR,
+-				rdev->mc.vram_start >> 12);
+-			WREG32(MC_VM_SYSTEM_APERTURE_HIGH_ADDR,
+-				rdev->mc.gtt_end >> 12);
+-		} else {
+-			/* VRAM after AGP */
+-			WREG32(MC_VM_SYSTEM_APERTURE_LOW_ADDR,
+-				rdev->mc.gtt_start >> 12);
+-			WREG32(MC_VM_SYSTEM_APERTURE_HIGH_ADDR,
+-				rdev->mc.vram_end >> 12);
+-		}
+-	} else {
+-		WREG32(MC_VM_SYSTEM_APERTURE_LOW_ADDR,
+-			rdev->mc.vram_start >> 12);
+-		WREG32(MC_VM_SYSTEM_APERTURE_HIGH_ADDR,
+-			rdev->mc.vram_end >> 12);
+-	}
+-	WREG32(MC_VM_SYSTEM_APERTURE_DEFAULT_ADDR, rdev->vram_scratch.gpu_addr >> 12);
+-	tmp = ((rdev->mc.vram_end >> 24) & 0xFFFF) << 16;
+-	tmp |= ((rdev->mc.vram_start >> 24) & 0xFFFF);
+-	WREG32(MC_VM_FB_LOCATION, tmp);
+-	WREG32(HDP_NONSURFACE_BASE, (rdev->mc.vram_start >> 8));
+-	WREG32(HDP_NONSURFACE_INFO, (2 << 7));
+-	WREG32(HDP_NONSURFACE_SIZE, 0x3FFFFFFF);
+-	if (rdev->flags & RADEON_IS_AGP) {
+-		WREG32(MC_VM_AGP_TOP, rdev->mc.gtt_end >> 16);
+-		WREG32(MC_VM_AGP_BOT, rdev->mc.gtt_start >> 16);
+-		WREG32(MC_VM_AGP_BASE, rdev->mc.agp_base >> 22);
+-	} else {
+-		WREG32(MC_VM_AGP_BASE, 0);
+-		WREG32(MC_VM_AGP_TOP, 0x0FFFFFFF);
+-		WREG32(MC_VM_AGP_BOT, 0x0FFFFFFF);
+-	}
+-	if (r600_mc_wait_for_idle(rdev)) {
+-		dev_warn(rdev->dev, "Wait for MC idle timedout !\n");
+-	}
+-	rv515_mc_resume(rdev, &save);
++	// rv515_mc_stop(rdev, &save);
++	// drm_dbg(rdev->ddev, "mc stopped"); msleep(100);
++	// if (r600_mc_wait_for_idle(rdev)) {
++	// 	dev_warn(rdev->dev, "Wait for MC idle timedout !\n");
++	// }
++	// drm_dbg(rdev->ddev, "idle ok"); msleep(100);
++	// /* Lockout access through VGA aperture*/
++	// WREG32(VGA_HDP_CONTROL, VGA_MEMORY_DISABLE);
++	// drm_dbg(rdev->ddev, "vga disabled"); msleep(100);
++	// /* Update configuration */
++	// if (rdev->flags & RADEON_IS_AGP) {
++	// 	if (rdev->mc.vram_start < rdev->mc.gtt_start) {
++	// 		/* VRAM before AGP */
++	// 		WREG32(MC_VM_SYSTEM_APERTURE_LOW_ADDR,
++	// 			rdev->mc.vram_start >> 12);
++	// 		WREG32(MC_VM_SYSTEM_APERTURE_HIGH_ADDR,
++	// 			rdev->mc.gtt_end >> 12);
++	// 	} else {
++	// 		/* VRAM after AGP */
++	// 		WREG32(MC_VM_SYSTEM_APERTURE_LOW_ADDR,
++	// 			rdev->mc.gtt_start >> 12);
++	// 		WREG32(MC_VM_SYSTEM_APERTURE_HIGH_ADDR,
++	// 			rdev->mc.vram_end >> 12);
++	// 	}
++	// } else {
++	// 	// drm_dbg(rdev->ddev, "aper will be %llx", rdev->mc.vram_start); msleep(100);
++	// 	// WREG32(MC_VM_SYSTEM_APERTURE_LOW_ADDR,
++	// 	// 	rdev->mc.vram_start >> 12);
++	// 	// WREG32(MC_VM_SYSTEM_APERTURE_HIGH_ADDR,
++	// 	// 	rdev->mc.vram_end >> 12);
++	// 	// drm_dbg(rdev->ddev, "aperture set. scratch will be %llx", rdev->vram_scratch.gpu_addr); msleep(100);
++	// }
++	// // WREG32(MC_VM_SYSTEM_APERTURE_DEFAULT_ADDR, rdev->vram_scratch.gpu_addr >> 12);
++	// drm_dbg(rdev->ddev, "scratch set"); msleep(100);
++	// tmp = ((rdev->mc.vram_end >> 24) & 0xFFFF) << 16;
++	// tmp |= ((rdev->mc.vram_start >> 24) & 0xFFFF);
++	// drm_dbg(rdev->ddev, "fb loc will be %08x", tmp); msleep(100);
++	// // WREG32(MC_VM_FB_LOCATION, tmp);
++	// // WREG32(HDP_NONSURFACE_BASE, (rdev->mc.vram_start >> 8));
++	// // WREG32(HDP_NONSURFACE_INFO, (2 << 7));
++	// // WREG32(HDP_NONSURFACE_SIZE, 0x3FFFFFFF);
++	// drm_dbg(rdev->ddev, "hdp set"); msleep(100);
++	// if (rdev->flags & RADEON_IS_AGP) {
++	// 	WREG32(MC_VM_AGP_TOP, rdev->mc.gtt_end >> 16);
++	// 	WREG32(MC_VM_AGP_BOT, rdev->mc.gtt_start >> 16);
++	// 	WREG32(MC_VM_AGP_BASE, rdev->mc.agp_base >> 22);
++	// } else {
++	// 	WREG32(MC_VM_AGP_BASE, 0);
++	// 	WREG32(MC_VM_AGP_TOP, 0x0FFFFFFF);
++	// 	WREG32(MC_VM_AGP_BOT, 0x0FFFFFFF);
++	// 	drm_dbg(rdev->ddev, "agp set"); msleep(100);
++	// }
++	// if (r600_mc_wait_for_idle(rdev)) {
++	// 	dev_warn(rdev->dev, "Wait for MC idle timedout !\n");
++	// }
++	// drm_dbg(rdev->ddev, "ready to start MC..."); msleep(100);
++	// rv515_mc_resume(rdev, &save);
+ 	/* we need to own VRAM, so turn off the VGA renderer here
+ 	 * to stop it overwriting our objects */
+ 	rv515_vga_render_disable(rdev);
+@@ -1086,6 +1105,10 @@ void r700_cp_stop(struct radeon_device *rdev)
+ 	rdev->ring[RADEON_RING_TYPE_GFX_INDEX].ready = false;
+ }
+ 
++#ifdef CONFIG_WIIU
++extern int wiiu_fw;
++#endif
++
+ static int rv770_cp_load_microcode(struct radeon_device *rdev)
+ {
+ 	const __be32 *fw_data;
+@@ -1107,6 +1130,16 @@ static int rv770_cp_load_microcode(struct radeon_device *rdev)
+ 	mdelay(15);
+ 	WREG32(GRBM_SOFT_RESET, 0);
+ 
++#ifdef CONFIG_WIIU
++	if (wiiu_fw == 3) {
++		dev_info(rdev->dev, "wiiu: keeping Cafe OS CP PFP/ME microcode\n");
++		WREG32(CP_PFP_UCODE_ADDR, 0);
++		WREG32(CP_ME_RAM_WADDR, 0);
++		WREG32(CP_ME_RAM_RADDR, 0);
++		return 0;
++	}
++#endif
++
+ 	fw_data = (const __be32 *)rdev->pfp_fw->data;
+ 	WREG32(CP_PFP_UCODE_ADDR, 0);
+ 	for (i = 0; i < R700_PFP_UCODE_SIZE; i++)
+@@ -1191,6 +1224,29 @@ static void rv770_gpu_init(struct radeon_device *rdev)
+ 	rdev->config.rv770.tiling_group_size = 256;
+ 	switch (rdev->family) {
+ 	case CHIP_RV770:
++#ifdef CONFIG_WIIU
++		/* Nintendo Wii U Latte GPU7: 4 SIMDs (320 ALUs), 2 render backends,
++		 * 128 GPRs / 256 stack entries (RV730-class shader core).
++		 */
++		rdev->config.rv770.max_pipes = 4;
++		rdev->config.rv770.max_tile_pipes = 2;
++		rdev->config.rv770.max_simds = 4;
++		rdev->config.rv770.max_backends = 2;
++		rdev->config.rv770.max_gprs = 256;
++		rdev->config.rv770.max_threads = 192;
++		rdev->config.rv770.max_stack_entries = 256;
++		rdev->config.rv770.max_hw_contexts = 4;
++		rdev->config.rv770.max_gs_threads = 16 * 2;
++		rdev->config.rv770.sx_max_export_size = 128;
++		rdev->config.rv770.sx_max_export_pos_size = 16;
++		rdev->config.rv770.sx_max_export_smx_size = 112;
++		rdev->config.rv770.sq_num_cf_insts = 2;
++
++		rdev->config.rv770.sx_num_of_sets = 7;
++		rdev->config.rv770.sc_prim_fifo_size = 0xF9;
++		rdev->config.rv770.sc_hiz_tile_fifo_size = 0x30;
++		rdev->config.rv770.sc_earlyz_tile_fifo_fize = 0x130;
++#else
+ 		rdev->config.rv770.max_pipes = 4;
+ 		rdev->config.rv770.max_tile_pipes = 8;
+ 		rdev->config.rv770.max_simds = 10;
+@@ -1209,11 +1265,16 @@ static void rv770_gpu_init(struct radeon_device *rdev)
+ 		rdev->config.rv770.sc_prim_fifo_size = 0xF9;
+ 		rdev->config.rv770.sc_hiz_tile_fifo_size = 0x30;
+ 		rdev->config.rv770.sc_earlyz_tile_fifo_fize = 0x130;
++#endif
+ 		break;
+ 	case CHIP_RV730:
+ 		rdev->config.rv770.max_pipes = 2;
+ 		rdev->config.rv770.max_tile_pipes = 4;
++#ifdef CONFIG_WIIU
++		rdev->config.rv770.max_simds = 4;
++#else
+ 		rdev->config.rv770.max_simds = 8;
++#endif
+ 		rdev->config.rv770.max_backends = 2;
+ 		rdev->config.rv770.max_gprs = 128;
+ 		rdev->config.rv770.max_threads = 248;
+@@ -1284,6 +1345,122 @@ static void rv770_gpu_init(struct radeon_device *rdev)
+ 	}
+ 
+ 	/* Initialize HDP */
++#ifdef CONFIG_WIIU
++	{
++		u32 tc;
++		/* Restore Cafe OS factory + Nintendo tcl.rpl Latte GPU7 registers
++		 * (required on cold boot and after any GRBM_SOFT_RESET).
++		 */
++		WREG32(GRBM_CNTL, GRBM_READ_TIMEOUT(0xff));
++		WREG32(GB_TILING_CONFIG, 0x00044902);
++		WREG32(DCP_TILING_CONFIG, 0x00004902);
++		WREG32(HDP_TILING_CONFIG, 0x00004902);
++		WREG32(DMA_TILING_CONFIG, 0x00004902);
++		WREG32(DMA_TILING_CONFIG2, 0x00004902);
++		WREG32(HDP_HOST_PATH_CNTL, 0x0f200021);
++
++		WREG32(CGTS_SYS_TCC_DISABLE, 0);
++		WREG32(CGTS_TCC_DISABLE, 0);
++		WREG32(CGTS_USER_SYS_TCC_DISABLE, 0);
++		WREG32(CGTS_USER_TCC_DISABLE, 0);
++
++		WREG32(CP_QUEUE_THRESHOLDS, 0x00002b16);
++		WREG32(CP_MEQ_THRESHOLDS, 0x00000030);
++		WREG32(CP_PERFMON_CNTL, 0);
++		WREG32(0xc1fc, 0x0c000000); /* CP_DEBUG */
++
++		WREG32(VGT_OUT_DEALLOC_CNTL, 0x00000010);
++		WREG32(VGT_VERTEX_REUSE_BLOCK_CNTL, 0x0000000e);
++		WREG32(VGT_CACHE_INVALIDATION, 0x000000c2);
++		WREG32(VGT_ES_PER_GS, 128);
++		WREG32(VGT_GS_PER_ES, 0x000000c0);
++		WREG32(VGT_GS_PER_VS, 2);
++		WREG32(VGT_GS_VERTEX_REUSE, 16);
++		WREG32(VGT_NUM_INSTANCES, 1);
++		WREG32(VGT_STRMOUT_EN, 0);
++
++		WREG32(GENERAL_PWRMGT, RREG32(GENERAL_PWRMGT) & ~0x00030000U);
++		WREG32(TA_CNTL_AUX, 0x07000002);
++		WREG32(TCP_CNTL, 0);
++		WREG32(TCP_CHAN_STEER, 0x00208208);
++		WREG32(0x9690, 0x0073100f);
++		WREG32(0x9694, 0x030800ff);
++		WREG32(0x9698, 0x030800ff);
++		WREG32(0x98b0, 0x00001000);
++		WREG32(VC_ENHANCE, 0);
++		WREG32(SX_EXPORT_BUFFER_SIZES, 0x001b031f);
++		WREG32(SX_DEBUG_1, 0x0fffc40f);
++		WREG32(SX_MISC, 0);
++		WREG32(SMX_SAR_CTL0, 0x00003f3f);
++		WREG32(SMX_DC_CTL0, 0x0000037f);
++		WREG32(SMX_EVENT_CTL, 0x000001e4);
++
++		WREG32(0x9830, 0x00000000); /* DB_DEBUG */
++		WREG32(0x9834, 0x04040318); /* DB_DEBUG2 */
++		WREG32(0x9838, 0x00420204); /* DB_WATERMARKS */
++		WREG32(DB_DEBUG3, 0x01000000);
++		WREG32(DB_DEBUG4, 0x00000040);
++
++		WREG32(SPI_CONFIG_CNTL, 0x00000000);
++		WREG32(SPI_CONFIG_CNTL_1, 0x00000004);
++		WREG32(SPI_INPUT_Z, 0);
++		WREG32(SPI_PS_IN_CONTROL_0, NUM_INTERP(2));
++
++		WREG32(PA_CL_ENHANCE, 0x00000007);
++		WREG32(PA_SC_LINE_STIPPLE_STATE, 0);
++		WREG32(PA_SC_MULTI_CHIP_CNTL, 0);
++		WREG32(PA_SC_FORCE_EOV_MAX_CNTS, 0x00ff0fff);
++		WREG32(PA_SC_FIFO_SIZE, 0x13030040);
++		WREG32(PA_SC_MODE_CNTL, 0);
++		WREG32(PA_SC_EDGERULE, 0xaaaaaaaa);
++		WREG32(PA_SC_AA_CONFIG, 0);
++		WREG32(PA_SC_CLIPRECT_RULE, 0xffff);
++		WREG32(PA_SC_LINE_STIPPLE, 0);
++		WREG32(0x28a50, 0x00000004); /* PA_SC_ENHANCE */
++
++		WREG32(SQ_MS_FIFO_SIZES, 0x08e00110);
++		WREG32(SQ_CONFIG, 0xe4000007);
++		WREG32(SQ_GPR_RESOURCE_MGMT_1, 0x40600060);
++		WREG32(SQ_GPR_RESOURCE_MGMT_2, 0x001c001c);
++		WREG32(SQ_THREAD_RESOURCE_MGMT, 0x18103060);
++		WREG32(SQ_STACK_RESOURCE_MGMT_1, 0x00400040);
++		WREG32(SQ_STACK_RESOURCE_MGMT_2, 0x00400040);
++		WREG32(0x8d00, 0x0e0e003a);
++		WREG32(0x8d04, 0x013a0e2a);
++		WREG32(0x8d8c, 0x00004000);
++		WREG32(SQ_DYN_GPR_SIZE_SIMD_AB_0, 0x98989898);
++		WREG32(SQ_DYN_GPR_SIZE_SIMD_AB_1, 0x98989898);
++		WREG32(SQ_DYN_GPR_SIZE_SIMD_AB_2, 0x98989898);
++		WREG32(SQ_DYN_GPR_SIZE_SIMD_AB_3, 0x98989898);
++		WREG32(SQ_DYN_GPR_SIZE_SIMD_AB_4, 0x98989898);
++		WREG32(SQ_DYN_GPR_SIZE_SIMD_AB_5, 0x98989898);
++		WREG32(SQ_DYN_GPR_SIZE_SIMD_AB_6, 0x98989898);
++		WREG32(SQ_DYN_GPR_SIZE_SIMD_AB_7, 0x98989898);
++
++		WREG32(CB_COLOR7_FRAG, 0);
++		WREG32(CB_COLOR0_BASE, 0);
++		WREG32(CB_COLOR1_BASE, 0);
++		WREG32(CB_COLOR2_BASE, 0);
++		WREG32(CB_COLOR3_BASE, 0);
++		WREG32(CB_COLOR4_BASE, 0);
++		WREG32(CB_COLOR5_BASE, 0);
++		WREG32(CB_COLOR6_BASE, 0);
++		WREG32(CB_COLOR7_BASE, 0);
++
++		tc = RREG32(GB_TILING_CONFIG);
++		rdev->config.rv770.active_simds = rdev->config.rv770.max_simds;
++		rdev->config.rv770.tile_config = tc;
++		rdev->config.rv770.tiling_npipes = 1 << ((tc >> 1) & 0x7);
++		rdev->config.rv770.max_tile_pipes = rdev->config.rv770.tiling_npipes;
++		rdev->config.rv770.tiling_nbanks = 4 << ((tc >> 4) & 0x3);
++		rdev->config.rv770.backend_map = (tc >> 16) & 0xff;
++		dev_info(rdev->dev, "wiiu: latte gpu_init (GB_TILING=0x%08x pipes=%u banks=%u ctx=%u)\n",
++			 tc, rdev->config.rv770.tiling_npipes,
++			 rdev->config.rv770.tiling_nbanks,
++			 rdev->config.rv770.max_hw_contexts);
++		return;
++	}
++#endif
+ 	j = 0;
+ 	for (i = 0; i < 32; i++) {
+ 		WREG32((0x2c14 + j), 0x00000000);
+@@ -1633,7 +1810,7 @@ void r700_vram_gtt_location(struct radeon_device *rdev, struct radeon_mc *mc)
+ 				mc->mc_vram_size >> 20, mc->vram_start,
+ 				mc->vram_end, mc->real_vram_size >> 20);
+ 	} else {
+-		radeon_vram_location(rdev, &rdev->mc, 0);
++		radeon_vram_location(rdev, &rdev->mc, /* HACK */ 0x80000000);
+ 		rdev->mc.gtt_base_align = 0;
+ 		radeon_gtt_location(rdev, mc);
+ 	}
+@@ -1672,11 +1849,23 @@ static int rv770_mc_init(struct radeon_device *rdev)
+ 	}
+ 	rdev->mc.vram_width = numchan * chansize;
+ 	/* Could aper size report 0 ? */
+-	rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
+-	rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++	// XXX HACK
++	#ifdef CONFIG_PCI
++		rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
++		rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++	#endif
++	// We probably need to fake some VRAM here for the Radeon driver - Loganius.
+ 	/* Setup GPU memory space */
+-	rdev->mc.mc_vram_size = RREG32(CONFIG_MEMSIZE);
+-	rdev->mc.real_vram_size = RREG32(CONFIG_MEMSIZE);
++	// XXX even hackier
++	#ifdef CONFIG_WIIU
++		rdev->mc.aper_base      = 0x80000000;
++		rdev->mc.aper_size      = 0x10000000;
++		rdev->mc.mc_vram_size   = 0x10000000;
++		rdev->mc.real_vram_size = 0x10000000;
++	#else
++		rdev->mc.mc_vram_size = RREG32(CONFIG_MEMSIZE);
++		rdev->mc.real_vram_size = RREG32(CONFIG_MEMSIZE);
++	#endif
+ 	rdev->mc.visible_vram_size = rdev->mc.aper_size;
+ 	r700_vram_gtt_location(rdev, &rdev->mc);
+ 	radeon_update_bandwidth_info(rdev);
+@@ -1755,17 +1944,15 @@ static int rv770_startup(struct radeon_device *rdev)
+ {
+ 	struct radeon_ring *ring;
+ 	int r;
+-
++#ifdef CONFIG_PCI
+ 	/* enable pcie gen2 link */
+ 	rv770_pcie_gen2_enable(rdev);
+-
++#endif
+ 	/* scratch needs to be initialized before MC */
+ 	r = r600_vram_scratch_init(rdev);
+ 	if (r)
+ 		return r;
+-
+ 	rv770_mc_program(rdev);
+-
+ 	if (rdev->flags & RADEON_IS_AGP) {
+ 		rv770_agp_enable(rdev);
+ 	} else {
+@@ -1775,7 +1962,6 @@ static int rv770_startup(struct radeon_device *rdev)
+ 	}
+ 
+ 	rv770_gpu_init(rdev);
+-
+ 	/* allocate wb buffer */
+ 	r = radeon_wb_init(rdev);
+ 	if (r)
+@@ -1795,19 +1981,21 @@ static int rv770_startup(struct radeon_device *rdev)
+ 
+ 	rv770_uvd_start(rdev);
+ 
++	/* Silence and ack any interrupts left active by firmware, then init IH before unmasking IRQ 23 */
++	r600_irq_disable(rdev);
++
++	r = r600_irq_init(rdev);
++	if (r) {
++		DRM_ERROR("radeon: IH init failed (%d).\n", r);
++		return r;
++	}
++
+ 	/* Enable IRQ */
+ 	if (!rdev->irq.installed) {
+ 		r = radeon_irq_kms_init(rdev);
+ 		if (r)
+ 			return r;
+ 	}
+-
+-	r = r600_irq_init(rdev);
+-	if (r) {
+-		DRM_ERROR("radeon: IH init failed (%d).\n", r);
+-		radeon_irq_kms_fini(rdev);
+-		return r;
+-	}
+ 	r600_irq_set(rdev);
+ 
+ 	ring = &rdev->ring[RADEON_RING_TYPE_GFX_INDEX];
+@@ -1841,11 +2029,13 @@ static int rv770_startup(struct radeon_device *rdev)
+ 		return r;
+ 	}
+ 
++#ifndef CONFIG_WIIU
+ 	r = radeon_audio_init(rdev);
+ 	if (r) {
+ 		DRM_ERROR("radeon: audio init failed\n");
+ 		return r;
+ 	}
++#endif
+ 
+ 	return 0;
+ }
+@@ -1859,8 +2049,12 @@ int rv770_resume(struct radeon_device *rdev)
+ 	 * shape.
+ 	 */
+ 	/* post card */
++#ifndef CONFIG_WIIU
+ 	atom_asic_init(rdev->mode_info.atom_context);
++#endif
+ 
++	dev_info(rdev->dev, "latte-dbg: rv770_init entry D1_CTRL=0x%08x D1_ADDR=0x%08x D2_ADDR=0x%08x\n",
++		 RREG32(0x6104), RREG32(0x6110), RREG32(0x6910));
+ 	/* init golden registers */
+ 	rv770_init_golden_registers(rdev);
+ 
+@@ -1907,6 +2101,11 @@ int rv770_init(struct radeon_device *rdev)
+ 	int r;
+ 
+ 	/* Read BIOS */
++#ifdef CONFIG_WIIU
++	/* Nintendo Wii U Latte GPU7 has no VBIOS/ATOMBIOS; hardware is already initialized. */
++	rdev->bios = NULL;
++	rdev->is_atom_bios = false;
++#else
+ 	if (!radeon_get_bios(rdev)) {
+ 		if (ASIC_IS_AVIVO(rdev))
+ 			return -EINVAL;
+@@ -1928,6 +2127,9 @@ int rv770_init(struct radeon_device *rdev)
+ 		DRM_INFO("GPU not posted. posting now...\n");
+ 		atom_asic_init(rdev->mode_info.atom_context);
+ 	}
++#endif
++	dev_info(rdev->dev, "latte-dbg: rv770_init entry D1_CTRL=0x%08x D1_ADDR=0x%08x D2_ADDR=0x%08x\n",
++		 RREG32(0x6104), RREG32(0x6110), RREG32(0x6910));
+ 	/* init golden registers */
+ 	rv770_init_golden_registers(rdev);
+ 	/* Initialize scratch registers */
+@@ -1965,19 +2167,18 @@ int rv770_init(struct radeon_device *rdev)
+ 
+ 	rdev->ring[RADEON_RING_TYPE_GFX_INDEX].ring_obj = NULL;
+ 	r600_ring_init(rdev, &rdev->ring[RADEON_RING_TYPE_GFX_INDEX], 1024 * 1024);
+-
+ 	rdev->ring[R600_RING_TYPE_DMA_INDEX].ring_obj = NULL;
+ 	r600_ring_init(rdev, &rdev->ring[R600_RING_TYPE_DMA_INDEX], 64 * 1024);
+-
++#ifndef CONFIG_WIIU
+ 	rv770_uvd_init(rdev);
+-
++#else
++	rdev->has_uvd = false;
++#endif
+ 	rdev->ih.ring_obj = NULL;
+ 	r600_ih_ring_init(rdev, 64 * 1024);
+-
+ 	r = r600_pcie_gart_init(rdev);
+ 	if (r)
+ 		return r;
+-
+ 	rdev->accel_working = true;
+ 	r = rv770_startup(rdev);
+ 	if (r) {
+@@ -1991,7 +2192,6 @@ int rv770_init(struct radeon_device *rdev)
+ 		rv770_pcie_gart_fini(rdev);
+ 		rdev->accel_working = false;
+ 	}
+-
+ 	return 0;
+ }
+ 
+@@ -2034,11 +2234,11 @@ static void rv770_pcie_gen2_enable(struct radeon_device *rdev)
+ 	/* x2 cards have a special sequence */
+ 	if (ASIC_IS_X2(rdev))
+ 		return;
+-
++#ifdef CONFIG_PCI
+ 	if ((rdev->pdev->bus->max_bus_speed != PCIE_SPEED_5_0GT) &&
+ 		(rdev->pdev->bus->max_bus_speed != PCIE_SPEED_8_0GT))
+ 		return;
+-
++#endif // CONFIG_PCI
+ 	DRM_INFO("enabling PCIE gen 2 link speeds, disable with radeon.pcie_gen2=0\n");
+ 
+ 	/* advertise upconfig capability */
+diff --git c/drivers/gpu/drm/radeon/si.c w/drivers/gpu/drm/radeon/si.c
+index 312fe76944..98e7cbdc2e 100644
+--- c/drivers/gpu/drm/radeon/si.c
++++ w/drivers/gpu/drm/radeon/si.c
+@@ -1695,10 +1695,12 @@ static int si_init_microcode(struct radeon_device *rdev)
+ 		break;
+ 	case CHIP_PITCAIRN:
+ 		chip_name = "PITCAIRN";
++#ifdef CONFIG_PCI
+ 		if ((rdev->pdev->revision == 0x81) &&
+ 		    ((rdev->pdev->device == 0x6810) ||
+ 		     (rdev->pdev->device == 0x6811)))
+ 			new_smc = true;
++#endif
+ 		new_chip_name = "pitcairn";
+ 		pfp_req_size = SI_PFP_UCODE_SIZE * 4;
+ 		me_req_size = SI_PM4_UCODE_SIZE * 4;
+@@ -1710,6 +1712,7 @@ static int si_init_microcode(struct radeon_device *rdev)
+ 		break;
+ 	case CHIP_VERDE:
+ 		chip_name = "VERDE";
++#ifdef CONFIG_PCI
+ 		if (((rdev->pdev->device == 0x6820) &&
+ 		     ((rdev->pdev->revision == 0x81) ||
+ 		      (rdev->pdev->revision == 0x83))) ||
+@@ -1720,6 +1723,7 @@ static int si_init_microcode(struct radeon_device *rdev)
+ 		     ((rdev->pdev->device == 0x6823) ||
+ 		      (rdev->pdev->device == 0x682b))))
+ 			new_smc = true;
++#endif
+ 		new_chip_name = "verde";
+ 		pfp_req_size = SI_PFP_UCODE_SIZE * 4;
+ 		me_req_size = SI_PM4_UCODE_SIZE * 4;
+@@ -1731,6 +1735,7 @@ static int si_init_microcode(struct radeon_device *rdev)
+ 		break;
+ 	case CHIP_OLAND:
+ 		chip_name = "OLAND";
++#ifdef CONFIG_PCI
+ 		if (((rdev->pdev->revision == 0x81) &&
+ 		     ((rdev->pdev->device == 0x6600) ||
+ 		      (rdev->pdev->device == 0x6604) ||
+@@ -1739,6 +1744,7 @@ static int si_init_microcode(struct radeon_device *rdev)
+ 		    ((rdev->pdev->revision == 0x83) &&
+ 		     (rdev->pdev->device == 0x6610)))
+ 			new_smc = true;
++#endif
+ 		new_chip_name = "oland";
+ 		pfp_req_size = SI_PFP_UCODE_SIZE * 4;
+ 		me_req_size = SI_PM4_UCODE_SIZE * 4;
+@@ -1749,6 +1755,7 @@ static int si_init_microcode(struct radeon_device *rdev)
+ 		break;
+ 	case CHIP_HAINAN:
+ 		chip_name = "HAINAN";
++#ifdef CONFIG_PCI
+ 		if (((rdev->pdev->revision == 0x81) &&
+ 		     (rdev->pdev->device == 0x6660)) ||
+ 		    ((rdev->pdev->revision == 0x83) &&
+@@ -1760,6 +1767,7 @@ static int si_init_microcode(struct radeon_device *rdev)
+ 		else if ((rdev->pdev->revision == 0xc3) &&
+ 			 (rdev->pdev->device == 0x6665))
+ 			banks2_fw = true;
++#endif
+ 		new_chip_name = "hainan";
+ 		pfp_req_size = SI_PFP_UCODE_SIZE * 4;
+ 		me_req_size = SI_PM4_UCODE_SIZE * 4;
+@@ -3196,7 +3204,9 @@ static void si_gpu_init(struct radeon_device *rdev)
+ 	WREG32(SRBM_INT_CNTL, 1);
+ 	WREG32(SRBM_INT_ACK, 1);
+ 
++#ifdef CONFIG_PCI
+ 	evergreen_fix_pci_max_read_req_size(rdev);
++#endif
+ 
+ 	WREG32(BIF_FB_EN, FB_READ_EN | FB_WRITE_EN);
+ 
+@@ -4071,8 +4081,10 @@ static void si_gpu_pci_config_reset(struct radeon_device *rdev)
+ 	si_set_clk_bypass_mode(rdev);
+ 	/* powerdown spll */
+ 	si_spll_powerdown(rdev);
++#ifdef CONFIG_PCI
+ 	/* disable BM */
+ 	pci_clear_master(rdev->pdev);
++#endif
+ 	/* reset */
+ 	radeon_pci_config_reset(rdev);
+ 	/* wait for asic to come out of reset */
+@@ -4250,8 +4262,11 @@ static int si_mc_init(struct radeon_device *rdev)
+ 	}
+ 	rdev->mc.vram_width = numchan * chansize;
+ 	/* Could aper size report 0 ? */
++	// XXX HACK
++#ifdef CONFIG_PCI
+ 	rdev->mc.aper_base = pci_resource_start(rdev->pdev, 0);
+ 	rdev->mc.aper_size = pci_resource_len(rdev->pdev, 0);
++#endif
+ 	/* size in MB on si */
+ 	tmp = RREG32(CONFIG_MEMSIZE);
+ 	/* some boards may have garbage in the upper 16 bits */
+@@ -6036,9 +6051,9 @@ static int si_irq_init(struct radeon_device *rdev)
+ 
+ 	/* force the active interrupt state to all disabled */
+ 	si_disable_interrupt_state(rdev);
+-
++#ifdef CONFIG_PCI
+ 	pci_set_master(rdev->pdev);
+-
++#endif
+ 	/* enable irqs */
+ 	si_enable_interrupts(rdev);
+ 
+@@ -6614,9 +6629,9 @@ static int si_startup(struct radeon_device *rdev)
+ 	int r;
+ 
+ 	/* enable pcie gen2/3 link */
+-	si_pcie_gen3_enable(rdev);
++	//si_pcie_gen3_enable(rdev);
+ 	/* enable aspm */
+-	si_program_aspm(rdev);
++	//si_program_aspm(rdev);
+ 
+ 	/* scratch needs to be initialized before MC */
+ 	r = r600_vram_scratch_init(rdev);
+@@ -7080,6 +7095,7 @@ int si_set_uvd_clocks(struct radeon_device *rdev, u32 vclk, u32 dclk)
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_PCI
+ static void si_pcie_gen3_enable(struct radeon_device *rdev)
+ {
+ 	struct pci_dev *root = rdev->pdev->bus->self;
+@@ -7454,6 +7470,7 @@ static void si_program_aspm(struct radeon_device *rdev)
+ 		}
+ 	}
+ }
++#endif // CONFIG_PCI
+ 
+ static int si_vce_send_vcepll_ctlreq(struct radeon_device *rdev)
+ {
+diff --git c/drivers/gpu/drm/radeon/si_dpm.c w/drivers/gpu/drm/radeon/si_dpm.c
+index fbf968e3f6..3a5032d0d6 100644
+--- c/drivers/gpu/drm/radeon/si_dpm.c
++++ w/drivers/gpu/drm/radeon/si_dpm.c
+@@ -1855,7 +1855,7 @@ static void si_initialize_powertune_defaults(struct radeon_device *rdev)
+ 		si_pi->cac_override = cac_override_tahiti;
+ 		si_pi->powertune_data = &powertune_data_tahiti;
+ 		si_pi->dte_data = dte_data_tahiti;
+-
++#ifdef CONFIG_PCI
+ 		switch (rdev->pdev->device) {
+ 		case 0x6798:
+ 			si_pi->dte_data.enable_dte_by_default = true;
+@@ -1883,7 +1883,9 @@ static void si_initialize_powertune_defaults(struct radeon_device *rdev)
+ 				DRM_ERROR("DTE is not enabled!\n");
+ 			break;
+ 		}
++#endif // CONFIG_PCI
+ 	} else if (rdev->family == CHIP_PITCAIRN) {
++#ifdef CONFIG_PCI
+ 		switch (rdev->pdev->device) {
+ 		case 0x6810:
+ 		case 0x6818:
+@@ -1913,18 +1915,21 @@ static void si_initialize_powertune_defaults(struct radeon_device *rdev)
+ 			update_dte_from_pl2 = true;
+ 			break;
+ 		default:
++#endif
+ 			si_pi->cac_weights = cac_weights_pitcairn;
+ 			si_pi->lcac_config = lcac_pitcairn;
+ 			si_pi->cac_override = cac_override_pitcairn;
+ 			si_pi->powertune_data = &powertune_data_pitcairn;
+ 			si_pi->dte_data = dte_data_pitcairn;
++#ifdef CONFIG_PCI
+ 			break;
+ 		}
++#endif
+ 	} else if (rdev->family == CHIP_VERDE) {
+ 		si_pi->lcac_config = lcac_cape_verde;
+ 		si_pi->cac_override = cac_override_cape_verde;
+ 		si_pi->powertune_data = &powertune_data_cape_verde;
+-
++#ifdef CONFIG_PCI
+ 		switch (rdev->pdev->device) {
+ 		case 0x683B:
+ 		case 0x683F:
+@@ -1968,11 +1973,15 @@ static void si_initialize_powertune_defaults(struct radeon_device *rdev)
+ 			si_pi->dte_data = dte_data_venus_pro;
+ 			break;
+ 		default:
++#endif
+ 			si_pi->cac_weights = cac_weights_cape_verde;
+ 			si_pi->dte_data = dte_data_cape_verde;
++#ifdef CONFIG_PCI
+ 			break;
+ 		}
++#endif
+ 	} else if (rdev->family == CHIP_OLAND) {
++#ifdef CONFIG_PCI
+ 		switch (rdev->pdev->device) {
+ 		case 0x6601:
+ 		case 0x6621:
+@@ -2015,13 +2024,16 @@ static void si_initialize_powertune_defaults(struct radeon_device *rdev)
+ 			update_dte_from_pl2 = true;
+ 			break;
+ 		default:
++#endif
+ 			si_pi->cac_weights = cac_weights_oland;
+ 			si_pi->lcac_config = lcac_oland;
+ 			si_pi->cac_override = cac_override_oland;
+ 			si_pi->powertune_data = &powertune_data_oland;
+ 			si_pi->dte_data = dte_data_oland;
++#ifdef CONFIG_PCI
+ 			break;
+ 		}
++#endif
+ 	} else if (rdev->family == CHIP_HAINAN) {
+ 		si_pi->cac_weights = cac_weights_hainan;
+ 		si_pi->lcac_config = lcac_oland;
+@@ -2955,7 +2967,7 @@ static void si_apply_state_adjust_rules(struct radeon_device *rdev,
+ 	u32 max_sclk_vddc, max_mclk_vddci, max_mclk_vddc;
+ 	u32 max_sclk = 0, max_mclk = 0;
+ 	int i;
+-
++#ifdef CONFIG_PCI
+ 	if (rdev->family == CHIP_HAINAN) {
+ 		if ((rdev->pdev->revision == 0x81) ||
+ 		    (rdev->pdev->revision == 0xC3) ||
+@@ -2983,7 +2995,7 @@ static void si_apply_state_adjust_rules(struct radeon_device *rdev,
+ 		if (rdev->pm.dpm.high_pixelclock_count > 1)
+ 			disable_sclk_switching = true;
+ 	}
+-
++#endif // CONFIG_PCI
+ 	if (rps->vce_active) {
+ 		rps->evclk = rdev->pm.dpm.vce_states[rdev->pm.dpm.vce_level].evclk;
+ 		rps->ecclk = rdev->pm.dpm.vce_states[rdev->pm.dpm.vce_level].ecclk;
+@@ -3202,11 +3214,11 @@ static bool si_is_special_1gb_platform(struct radeon_device *rdev)
+ 	bank = ((tmp & NOOFBANK_MASK) >> NOOFBANK_SHIFT) + 2;
+ 
+ 	density = (1 << (row + column - 20 + bank)) * width;
+-
++#ifdef CONFIG_PCI
+ 	if ((rdev->pdev->device == 0x6819) &&
+ 	    is_memory_gddr5 && is_special && (density == 0x400))
+ 		ret = true;
+-
++#endif
+ 	return ret;
+ }
+ 
+@@ -4700,7 +4712,7 @@ static int si_init_smc_table(struct radeon_device *rdev)
+ 		table->systemFlags |= PPSMC_SYSTEMFLAG_GPIO_DC;
+ 
+ 	if (rdev->pm.dpm.platform_caps & ATOM_PP_PLATFORM_CAP_REGULATOR_HOT) {
+-		if ((rdev->pdev->device != 0x6818) && (rdev->pdev->device != 0x6819))
++		//if ((rdev->pdev->device != 0x6818) && (rdev->pdev->device != 0x6819))
+ 			table->systemFlags |= PPSMC_SYSTEMFLAG_REGULATOR_HOT;
+ 	}
+ 
+@@ -5811,6 +5823,7 @@ static void si_set_max_cu_value(struct radeon_device *rdev)
+ 	struct si_power_info *si_pi = si_get_pi(rdev);
+ 
+ 	if (rdev->family == CHIP_VERDE) {
++#ifdef CONFIG_PCI
+ 		switch (rdev->pdev->device) {
+ 		case 0x6820:
+ 		case 0x6825:
+@@ -5839,9 +5852,12 @@ static void si_set_max_cu_value(struct radeon_device *rdev)
+ 			si_pi->max_cu = 8;
+ 			break;
+ 		default:
++#endif
+ 			si_pi->max_cu = 0;
++#ifdef CONFIG_PCI
+ 			break;
+ 		}
++#endif
+ 	} else {
+ 		si_pi->max_cu = 0;
+ 	}
+@@ -6885,7 +6901,7 @@ int si_dpm_init(struct radeon_device *rdev)
+ 	struct si_power_info *si_pi;
+ 	struct atom_clock_dividers dividers;
+ 	enum pci_bus_speed speed_cap = PCI_SPEED_UNKNOWN;
+-	struct pci_dev *root = rdev->pdev->bus->self;
++	//struct pci_dev *root = rdev->pdev->bus->self;
+ 	int ret;
+ 
+ 	si_pi = kzalloc(sizeof(struct si_power_info), GFP_KERNEL);
+@@ -6895,7 +6911,7 @@ int si_dpm_init(struct radeon_device *rdev)
+ 	ni_pi = &si_pi->ni;
+ 	eg_pi = &ni_pi->eg;
+ 	pi = &eg_pi->rv7xx;
+-
++#ifdef CONFIG_PCI
+ 	if (!pci_is_root_bus(rdev->pdev->bus))
+ 		speed_cap = pcie_get_speed_cap(root);
+ 	if (speed_cap == PCI_SPEED_UNKNOWN) {
+@@ -6911,6 +6927,7 @@ int si_dpm_init(struct radeon_device *rdev)
+ 		else
+ 			si_pi->sys_pcie_mask = RADEON_PCIE_SPEED_25;
+ 	}
++#endif
+ 	si_pi->force_pcie_gen = RADEON_PCIE_GEN_INVALID;
+ 	si_pi->boot_pcie_gen = si_get_current_pcie_speed(rdev);
+ 
+diff --git c/drivers/gpu/drm/radeon/trinity_dpm.c w/drivers/gpu/drm/radeon/trinity_dpm.c
+index ef1cc7bad2..feb943fd4c 100644
+--- c/drivers/gpu/drm/radeon/trinity_dpm.c
++++ w/drivers/gpu/drm/radeon/trinity_dpm.c
+@@ -1916,6 +1916,7 @@ int trinity_dpm_init(struct radeon_device *rdev)
+ 		pi->at[i] = TRINITY_AT_DFLT;
+ 
+ 	if (radeon_bapm == -1) {
++#ifdef CONFIG_PCI
+ 		/* There are stability issues reported on with
+ 		 * bapm enabled when switching between AC and battery
+ 		 * power.  At the same time, some MSI boards hang
+@@ -1925,6 +1926,7 @@ int trinity_dpm_init(struct radeon_device *rdev)
+ 		if (rdev->pdev->subsystem_vendor == 0x1462)
+ 			pi->enable_bapm = true;
+ 		else
++#endif
+ 			pi->enable_bapm = false;
+ 	} else if (radeon_bapm == 0) {
+ 		pi->enable_bapm = false;
+diff --git c/drivers/hid/hid-wiiu-drc.c w/drivers/hid/hid-wiiu-drc.c
+index 011d03e516..68b3d71e42 100644
+--- c/drivers/hid/hid-wiiu-drc.c
++++ w/drivers/hid/hid-wiiu-drc.c
+@@ -24,6 +24,7 @@
+ 
+ #include <linux/device.h>
+ #include <linux/hid.h>
++#include <linux/jiffies.h>
+ #include <linux/module.h>
+ #include <linux/power_supply.h>
+ #include <linux/spinlock.h>
+@@ -77,6 +78,8 @@ struct drc {
+ 
+ 	u8 battery_energy;
+ 	int battery_status;
++	unsigned long last_event;
++	bool touch_down;
+ };
+ 
+ enum ButtonMask {
+@@ -106,7 +109,7 @@ static int drc_raw_event(struct hid_device *hdev, struct hid_report *report,
+ 	 u8 *data, int len)
+ {
+ 	struct drc *drc = hid_get_drvdata(hdev);
+-	int x, y, z, pressure, i, base;
++	int x, y, z, i, base;
+ 	u32 buttons;
+ 	unsigned long flags;
+ 
+@@ -147,44 +150,51 @@ static int drc_raw_event(struct hid_device *hdev, struct hid_report *report,
+ 
+ 		switch (i) {
+ 			case 0: input_report_abs(drc->joy_input_dev, ABS_X, val); break;
+-			case 1: input_report_abs(drc->joy_input_dev, ABS_Y, val); break;
++			case 1: input_report_abs(drc->joy_input_dev, ABS_Y, STICK_MIN + STICK_MAX - val); break;
+ 			case 2: input_report_abs(drc->joy_input_dev, ABS_RX, val); break;
+-			case 3: input_report_abs(drc->joy_input_dev, ABS_RY, val); break;
++			case 3: input_report_abs(drc->joy_input_dev, ABS_RY, STICK_MIN + STICK_MAX - val); break;
+ 			default: break;
+ 		}
+ 	}
+ 
+ 	input_sync(drc->joy_input_dev);
+ 
+-	/* Average touch points for ACCURACY */
+-	x = y = 0;
+-	for (i = 0; i < NUM_TOUCH_POINTS; i++) {
+-		base = 36 + 4 * i;
++	/*
++	 * Average valid touch points (bit 15 = 0x80 set on X and Y words).
++	 * Require >= 2 valid samples out of 10 to reject single-sample
++	 * resistive lift-off spikes, and emit absolute pointer + BTN_LEFT
++	 * so every Wayland/XWayland app gets native clicks and drags.
++	 */
++	{
++		int valid = 0;
++		x = y = 0;
++		for (i = 0; i < NUM_TOUCH_POINTS; i++) {
++			base = 36 + 4 * i;
++			if ((data[base + 1] & 0x80) && (data[base + 3] & 0x80)) {
++				x += ((data[base + 1] & 0xF) << 8) | data[base];
++				y += ((data[base + 3] & 0xF) << 8) | data[base + 2];
++				valid++;
++			}
++		}
+ 
+-		x += ((data[base + 1] & 0xF) << 8) | data[base];
+-		y += ((data[base + 3] & 0xF) << 8) | data[base + 2];
++		if (valid >= 2) {
++			x /= valid;
++			y /= valid;
++			input_report_abs(drc->touch_input_dev, ABS_X, x);
++			input_report_abs(drc->touch_input_dev, ABS_Y, MAX_TOUCH_RES - y);
++			if (!drc->touch_down) {
++				/* Warp cursor to touch point first, then press left button */
++				input_sync(drc->touch_input_dev);
++				input_report_key(drc->touch_input_dev, BTN_LEFT, 1);
++				drc->touch_down = true;
++			}
++			input_sync(drc->touch_input_dev);
++		} else if (drc->touch_down) {
++			input_report_key(drc->touch_input_dev, BTN_LEFT, 0);
++			input_sync(drc->touch_input_dev);
++			drc->touch_down = false;
++		}
+ 	}
+-	x /= NUM_TOUCH_POINTS;
+-	y /= NUM_TOUCH_POINTS;
+-
+-	/*This doesn't work at the moment*/
+-	pressure = 0;
+-	pressure |= ((data[37] >> 4) & 7) << 0;
+-	pressure |= ((data[39] >> 4) & 7) << 3;
+-	pressure |= ((data[41] >> 4) & 7) << 6;
+-	pressure |= ((data[43] >> 4) & 7) << 9;
+-
+-	if (pressure != 0) {
+-		input_report_key(drc->touch_input_dev, BTN_TOUCH, 1);
+-		input_report_key(drc->touch_input_dev, BTN_TOOL_FINGER, 1);
+-
+-		input_report_abs(drc->touch_input_dev, ABS_X, x);
+-		input_report_abs(drc->touch_input_dev, ABS_Y, MAX_TOUCH_RES - y);
+-	} else {
+-		input_report_key(drc->touch_input_dev, BTN_TOUCH, 0);
+-		input_report_key(drc->touch_input_dev, BTN_TOOL_FINGER, 0);
+-	}
+-	input_sync(drc->touch_input_dev);
+ 
+ 	/* accelerometer */
+ 	x = (data[16] << 8) | data[15];
+@@ -214,6 +224,7 @@ static int drc_raw_event(struct hid_device *hdev, struct hid_report *report,
+ 	/* battery */
+ 	spin_lock_irqsave(&drc->lock, flags);
+ 	drc->battery_energy = data[5];
++	drc->last_event = jiffies;
+ 	if (drc->battery_energy == BATTERY_MAX)
+ 		drc->battery_status = POWER_SUPPLY_STATUS_FULL;
+ 	else if ((data[4] & 0x40) != 0)
+@@ -275,15 +286,10 @@ static bool drc_setup_touch(struct drc *drc,
+ 
+ 	input_dev->evbit[0] = BIT(EV_ABS) | BIT(EV_KEY);
+ 
+-	input_set_abs_params(input_dev, ABS_X, 100, MAX_TOUCH_RES - 100, 20, 0);
+-	input_abs_set_res(input_dev, ABS_X, RES_X / WIDTH);
+-	input_set_abs_params(input_dev, ABS_Y, 200, MAX_TOUCH_RES - 200, 20, 0);
+-	input_abs_set_res(input_dev, ABS_Y, RES_Y / HEIGHT);
++	input_set_abs_params(input_dev, ABS_X, 100, MAX_TOUCH_RES - 100, 8, 0);
++	input_set_abs_params(input_dev, ABS_Y, 200, MAX_TOUCH_RES - 200, 8, 0);
+ 
+-	set_bit(BTN_TOUCH, input_dev->keybit);
+-	set_bit(BTN_TOOL_FINGER, input_dev->keybit);
+-
+-	set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
++	set_bit(BTN_LEFT, input_dev->keybit);
+ 
+ 	drc->touch_input_dev = input_dev;
+ 
+@@ -343,22 +349,39 @@ static int drc_battery_get_property(struct power_supply *psy,
+ 	int ret = 0;
+ 	u8 battery_energy;
+ 	int battery_status;
++	bool fresh;
+ 
+ 	spin_lock_irqsave(&drc->lock, flags);
+ 	battery_energy = drc->battery_energy;
+ 	battery_status = drc->battery_status;
++	fresh = (battery_energy > 0) &&
++		time_before(jiffies, drc->last_event + 3 * HZ);
+ 	spin_unlock_irqrestore(&drc->lock, flags);
+ 
++	if (!fresh) {
++		battery_energy = 0;
++		battery_status = POWER_SUPPLY_STATUS_UNKNOWN;
++	}
++
+ 	switch (psp) {
+ 		case POWER_SUPPLY_PROP_PRESENT:
+-			val->intval = 1;
++			val->intval = fresh ? 1 : 0;
+ 			break;
+ 		case POWER_SUPPLY_PROP_SCOPE:
+ 			val->intval = POWER_SUPPLY_SCOPE_DEVICE;
+ 			break;
+-		case POWER_SUPPLY_PROP_CAPACITY:
+-			val->intval = BATTERY_CAPACITY(battery_energy);
++		case POWER_SUPPLY_PROP_CAPACITY: {
++			int cap;
++			if (battery_energy == 0) {
++				cap = 0;
++			} else {
++				cap = BATTERY_CAPACITY((int)battery_energy);
++				if (cap < 0) cap = 0;
++				if (cap > 100) cap = 100;
++			}
++			val->intval = cap;
+ 			break;
++		}
+ 		case POWER_SUPPLY_PROP_STATUS:
+ 			val->intval = battery_status;
+ 			break;
+@@ -454,6 +477,8 @@ static int drc_probe(struct hid_device *hdev, const struct hid_device_id *id)
+ 	if (!drc)
+ 		return -ENOMEM;
+ 
++	spin_lock_init(&drc->lock);
++	drc->battery_status = POWER_SUPPLY_STATUS_UNKNOWN;
+ 	drc->hdev = hdev;
+ 
+ 	hid_set_drvdata(hdev, drc);
+@@ -485,9 +510,23 @@ static int drc_probe(struct hid_device *hdev, const struct hid_device_id *id)
+ 		return ret;
+ 	}
+ 
++	/* Keep interrupt URBs active so battery & connection state stay live 24/7 */
++	ret = hid_hw_open(hdev);
++	if (ret) {
++		hid_err(hdev, "hw open failed\n");
++		hid_hw_stop(hdev);
++		return ret;
++	}
++
+ 	return 0;
+ }
+ 
++static void drc_remove(struct hid_device *hdev)
++{
++	hid_hw_close(hdev);
++	hid_hw_stop(hdev);
++}
++
+ static const struct hid_device_id drc_devices[] = {
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_NINTENDO, USB_DEVICE_ID_NINTENDO_WIIUDRH) },
+ 	{ }
+@@ -499,5 +538,6 @@ static struct hid_driver drc_driver = {
+ 	.id_table = drc_devices,
+ 	.raw_event = drc_raw_event,
+ 	.probe = drc_probe,
++	.remove = drc_remove,
+ };
+ module_hid_driver(drc_driver);
+diff --git c/sound/ppc/gcn-ai.c w/sound/ppc/gcn-ai.c
+index 482ae0073c..f0a40e7428 100644
+--- c/sound/ppc/gcn-ai.c
++++ w/sound/ppc/gcn-ai.c
+@@ -1,9 +1,10 @@
+ /*
+  * sound/ppc/gcn-ai.c
+  *
+- * Nintendo GameCube/Wii Audio Interface (AI) driver
++ * Nintendo GameCube/Wii/Wii U Audio Interface (AI) driver
+  * Copyright (C) 2004-2009 The GameCube Linux Team
+  * Copyright (C) 2007,2008,2009 Albert Herranz
++ * Wii U Latte dual-channel (TV AID2 + GamePad AID1) support added for Omarchy Wii U.
+  *
+  * Based on work from mist, kirin, groepaz, Steve_-, isobel and others.
+  *
+@@ -23,6 +24,8 @@
+ #include <linux/of_irq.h>
+ #include <linux/interrupt.h>
+ #include <linux/dma-mapping.h>
++#include <linux/delay.h>
++#include <linux/spinlock.h>
+ #include <linux/io.h>
+ #include <sound/core.h>
+ #include <sound/pcm.h>
+@@ -31,26 +34,21 @@
+ 
+ 
+ #define DRV_MODULE_NAME  "gcn-ai"
+-#define DRV_DESCRIPTION  "Nintendo GameCube/Wii Audio Interface (AI) driver"
++#define DRV_DESCRIPTION  "Nintendo GameCube/Wii/Wii U Audio Interface (AI) driver"
+ #define DRV_AUTHOR       "Michael Steil, " \
+ 			 "(kirin), " \
+ 			 "(groepaz), " \
+ 			 "Steven Looman, " \
+ 			 "Albert Herranz"
+ 
+-static char ai_driver_version[] = "1.0i";
++static char ai_driver_version[] = "1.1-latte-dual";
+ 
+ #define drv_printk(level, format, arg...) \
+ 	 printk(level DRV_MODULE_NAME ": " format , ## arg)
+ 
+ 
+ /*
+- * Hardware.
+- *
+- */
+-
+-/*
+- * DSP registers.
++ * Hardware DSP registers (0x0c280000 on Latte, 0x0c005000 on Wii/GC).
+  */
+ #define AI_DSP_MBOX_H		0x00
+ #define AI_DSP_MBOX_L		0x02
+@@ -67,32 +65,42 @@ static char ai_driver_version[] = "1.0i";
+ #define  AI_CSR_DSPINTMASK	(1<<8)
+ #define  AI_CSR_DSPDMA		(1<<9)
+ #define  AI_CSR_RESETXXX	(1<<11)
++#define  AI_CSR_AID2INT		(1<<12)
++#define  AI_CSR_AID2INTMASK	(1<<13)
+ 
++#define AI_CSR_W1C_ALL		(AI_CSR_RES | AI_CSR_PIINT | AI_CSR_AIDINT | \
++				 AI_CSR_ARINT | AI_CSR_DSPINT | AI_CSR_AID2INT)
++
++/* Channel 0 (AID1): Wii/GC TV audio, Latte GamePad (DRC) I2S audio */
+ #define AI_DSP_DMA_ADDRH	0x30	/* 16 bits */
+-
+ #define AI_DSP_DMA_ADDRL	0x32	/* 16 bits */
+-
+ #define AI_DSP_DMA_CTLLEN	0x36	/* 16 bits */
+ #define  AI_CTLLEN_PLAY		(1<<15)
+-
+ #define AI_DSP_DMA_LEFT		0x3a	/* 16 bits */
++#define AI_DSP_DMA_ADDRHI	0x50	/* 16 bits (Latte top 3 bits) */
++
++/* Channel 1 (AID2): Latte TV HDMI audio */
++#define AI_DSP_DMA2_ADDRH	0x40	/* 16 bits */
++#define AI_DSP_DMA2_ADDRL	0x42	/* 16 bits */
++#define AI_DSP_DMA2_CTLLEN	0x46	/* 16 bits */
++#define AI_DSP_DMA2_LEFT	0x4a	/* 16 bits */
++#define AI_DSP_DMA2_ADDRHI	0x54	/* 16 bits (Latte top 3 bits) */
+ 
+ /*
+- * AI registers.
++ * AI registers (0x0d006c00 on Latte).
+  */
+ #define AI_AICR			0x00	/* 32 bits */
+-#define  AI_AICR_RATE       (1<<6)
++#define  AI_AICR_RATE		(1<<6)
+ 
++struct snd_gcn_hw;
+ 
+-/*
+- * Sound chip.
+- */
+-struct snd_gcn {
++struct snd_gcn_chan {
++	struct snd_gcn_hw		*hw;
+ 	struct snd_card			*card;
+ 	struct snd_pcm			*pcm;
+ 	struct snd_pcm_substream	*playback_substream;
+-	struct snd_pcm_substream	*capture_substream;
+ 
++	bool		use_dma2;	/* true = AID2 (Latte TV), false = AID1 (Latte GamePad / Wii) */
+ 	int		start_play;
+ 	int		stop_play;
+ 
+@@ -100,73 +108,101 @@ struct snd_gcn {
+ 	size_t		period_size;
+ 	int		nperiods;
+ 	int		cur_period;
++};
+ 
++struct snd_gcn_hw {
+ 	void __iomem	*dsp_base;
+ 	void __iomem	*ai_base;
+ 	unsigned int	irq;
+-
++	bool		is_latte;
+ 	struct device	*dev;
++	spinlock_t	csr_lock;
++
++	struct snd_gcn_chan *ch_tv;	/* Primary card: TV (DMA2 on Latte, DMA1 on Wii) */
++	struct snd_gcn_chan *ch_pad;	/* Secondary card (Latte only): GamePad (DMA1) */
+ };
+ 
+-
+ /*
+- * Hardware functions.
+- *
++ * Per-channel hardware helpers.
+  */
+ 
+-static void ai_dsp_load_sample(void __iomem *dsp_base,
++static void ai_dsp_load_sample(struct snd_gcn_chan *ch,
+ 			       dma_addr_t dma, size_t size)
+ {
+-	out_be16(dsp_base + AI_DSP_DMA_ADDRH, dma >> 16);
+-	out_be16(dsp_base + AI_DSP_DMA_ADDRL, dma & 0xffff);
+-	out_be16(dsp_base + AI_DSP_DMA_CTLLEN,
+-		 (in_be16(dsp_base + AI_DSP_DMA_CTLLEN) & AI_CTLLEN_PLAY) |
+-		 size >> 5);
++	void __iomem *dsp_base = ch->hw->dsp_base;
++
++	if (ch->hw->is_latte) {
++		u32 reg_hi  = ch->use_dma2 ? AI_DSP_DMA2_ADDRHI : AI_DSP_DMA_ADDRHI;
++		u32 reg_h   = ch->use_dma2 ? AI_DSP_DMA2_ADDRH  : AI_DSP_DMA_ADDRH;
++		u32 reg_l   = ch->use_dma2 ? AI_DSP_DMA2_ADDRL  : AI_DSP_DMA_ADDRL;
++		u32 reg_ctl = ch->use_dma2 ? AI_DSP_DMA2_CTLLEN : AI_DSP_DMA_CTLLEN;
++		u16 h = in_be16(dsp_base + reg_h);
++		u16 l = in_be16(dsp_base + reg_l);
++
++		out_be16(dsp_base + reg_hi, (dma >> 29) & 7);
++		out_be16(dsp_base + reg_h, (h & 0xe000) | ((dma >> 16) & 0x1fff));
++		out_be16(dsp_base + reg_l, (l & 0x001f) | (dma & 0xffe0));
++		out_be16(dsp_base + reg_ctl,
++			 (in_be16(dsp_base + reg_ctl) & AI_CTLLEN_PLAY) |
++			 ((size >> 5) & 0x7fff));
++	} else {
++		out_be16(dsp_base + AI_DSP_DMA_ADDRH, dma >> 16);
++		out_be16(dsp_base + AI_DSP_DMA_ADDRL, dma & 0xffff);
++		out_be16(dsp_base + AI_DSP_DMA_CTLLEN,
++			 (in_be16(dsp_base + AI_DSP_DMA_CTLLEN) & AI_CTLLEN_PLAY) |
++			 (size >> 5));
++	}
+ }
+ 
+-static void ai_dsp_start_sample(void __iomem *dsp_base)
++static void ai_dsp_start_sample(struct snd_gcn_chan *ch)
+ {
+-	out_be16(dsp_base + AI_DSP_DMA_CTLLEN,
+-		 in_be16(dsp_base + AI_DSP_DMA_CTLLEN) | AI_CTLLEN_PLAY);
++	void __iomem *dsp_base = ch->hw->dsp_base;
++	u32 reg = ch->use_dma2 ? AI_DSP_DMA2_CTLLEN : AI_DSP_DMA_CTLLEN;
++
++	out_be16(dsp_base + reg, in_be16(dsp_base + reg) | AI_CTLLEN_PLAY);
+ }
+ 
+-static void ai_dsp_stop_sample(void __iomem *dsp_base)
++static void ai_dsp_stop_sample(struct snd_gcn_chan *ch)
+ {
+-	out_be16(dsp_base + AI_DSP_DMA_CTLLEN,
+-		 in_be16(dsp_base + AI_DSP_DMA_CTLLEN) & ~AI_CTLLEN_PLAY);
++	void __iomem *dsp_base = ch->hw->dsp_base;
++	u32 reg = ch->use_dma2 ? AI_DSP_DMA2_CTLLEN : AI_DSP_DMA_CTLLEN;
++
++	out_be16(dsp_base + reg, in_be16(dsp_base + reg) & ~AI_CTLLEN_PLAY);
+ }
+ 
+-static int ai_dsp_get_remaining_byte_count(void __iomem *dsp_base)
++static int ai_dsp_get_remaining_byte_count(struct snd_gcn_chan *ch)
+ {
+-	return in_be16(dsp_base + AI_DSP_DMA_LEFT) << 5;
++	u32 reg = ch->use_dma2 ? AI_DSP_DMA2_LEFT : AI_DSP_DMA_LEFT;
++
++	return in_be16(ch->hw->dsp_base + reg) << 5;
+ }
+ 
+-static void ai_enable_interrupts(void __iomem *dsp_base)
++static void ai_enable_chan_irq(struct snd_gcn_chan *ch)
+ {
+ 	unsigned long flags;
++	u16 csr, mask = ch->use_dma2 ? AI_CSR_AID2INTMASK : AI_CSR_AIDINTMASK;
+ 
+-	/* enable AI DMA and DSP interrupts */
+-	local_irq_save(flags);
+-	out_be16(dsp_base + AI_DSP_CSR,
+-		 in_be16(dsp_base + AI_DSP_CSR) |
+-		 AI_CSR_AIDINTMASK | AI_CSR_PIINT);
+-	local_irq_restore(flags);
++	spin_lock_irqsave(&ch->hw->csr_lock, flags);
++	csr = in_be16(ch->hw->dsp_base + AI_DSP_CSR);
++	csr &= ~AI_CSR_W1C_ALL;
++	out_be16(ch->hw->dsp_base + AI_DSP_CSR, csr | mask);
++	spin_unlock_irqrestore(&ch->hw->csr_lock, flags);
+ }
+ 
+-static void ai_disable_interrupts(void __iomem *dsp_base)
++static void ai_disable_chan_irq(struct snd_gcn_chan *ch)
+ {
+ 	unsigned long flags;
++	u16 csr, mask = ch->use_dma2 ? AI_CSR_AID2INTMASK : AI_CSR_AIDINTMASK;
+ 
+-	/* disable AI interrupts */
+-	local_irq_save(flags);
+-	out_be16(dsp_base + AI_DSP_CSR,
+-		 in_be16(dsp_base + AI_DSP_CSR) & ~AI_CSR_AIDINTMASK);
+-	local_irq_restore(flags);
++	spin_lock_irqsave(&ch->hw->csr_lock, flags);
++	csr = in_be16(ch->hw->dsp_base + AI_DSP_CSR);
++	csr &= ~(mask | AI_CSR_W1C_ALL);
++	out_be16(ch->hw->dsp_base + AI_DSP_CSR, csr);
++	spin_unlock_irqrestore(&ch->hw->csr_lock, flags);
+ }
+ 
+ static void ai_set_rate(void __iomem *ai_base, int fortyeight)
+ {
+-	/* set rate to 48KHz or 32KHz */
+ 	if (fortyeight)
+ 		out_be32(ai_base + AI_AICR,
+ 			 in_be32(ai_base + AI_AICR) & ~AI_AICR_RATE);
+@@ -175,12 +211,10 @@ static void ai_set_rate(void __iomem *ai_base, int fortyeight)
+ 			 in_be32(ai_base + AI_AICR) | AI_AICR_RATE);
+ }
+ 
++static int index = SNDRV_DEFAULT_IDX1;
++static char *id = SNDRV_DEFAULT_STR1;
+ 
+-static int index = SNDRV_DEFAULT_IDX1;	/* index 0-MAX */
+-static char *id = SNDRV_DEFAULT_STR1;	/* ID for this card */
+-
+-static struct snd_gcn *gcn_audio;
+-
++/* 32 KiB per channel = 64 KiB total, fitting cleanly inside 128 KiB snd_dma pool */
+ static struct snd_pcm_hardware snd_gcn_playback = {
+ 	.info = (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_INTERLEAVED |
+ 		 SNDRV_PCM_INFO_BLOCK_TRANSFER | SNDRV_PCM_INFO_MMAP_VALID),
+@@ -191,19 +225,24 @@ static struct snd_pcm_hardware snd_gcn_playback = {
+ 	.channels_min = 2,
+ 	.channels_max = 2,
+ 	.buffer_bytes_max = 32768,
+-	.period_bytes_min = 32,
+-	.period_bytes_max = 32768,
+-	.periods_min = 1,
++	.period_bytes_min = 576,
++	.period_bytes_max = 16384,
++	.periods_min = 2,
+ 	.periods_max = 1024,
+ };
+ 
+ static int snd_gcn_open(struct snd_pcm_substream *substream)
+ {
+-	struct snd_gcn *chip = snd_pcm_substream_chip(substream);
++	struct snd_gcn_chan *ch = snd_pcm_substream_chip(substream);
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 
+-	chip->playback_substream = substream;
++	ch->playback_substream = substream;
+ 	runtime->hw = snd_gcn_playback;
++	if (ch->hw->is_latte) {
++		runtime->hw.rates = SNDRV_PCM_RATE_48000;
++		runtime->hw.rate_min = 48000;
++		runtime->hw.rate_max = 48000;
++	}
+ 
+ 	/* align to 32 bytes */
+ 	snd_pcm_hw_constraint_step(runtime, 0, SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
+@@ -216,14 +255,14 @@ static int snd_gcn_open(struct snd_pcm_substream *substream)
+ 
+ static int snd_gcn_close(struct snd_pcm_substream *substream)
+ {
+-	struct snd_gcn *chip = snd_pcm_substream_chip(substream);
++	struct snd_gcn_chan *ch = snd_pcm_substream_chip(substream);
+ 
+-	chip->playback_substream = NULL;
++	ch->playback_substream = NULL;
+ 	return 0;
+ }
+ 
+ static int snd_gcn_hw_params(struct snd_pcm_substream *substream,
+-				  struct snd_pcm_hw_params *hw_params)
++			     struct snd_pcm_hw_params *hw_params)
+ {
+ 	return snd_pcm_lib_malloc_pages(substream,
+ 					params_buffer_bytes(hw_params));
+@@ -236,16 +275,17 @@ static int snd_gcn_hw_free(struct snd_pcm_substream *substream)
+ 
+ static int snd_gcn_prepare(struct snd_pcm_substream *substream)
+ {
+-	struct snd_gcn *chip = snd_pcm_substream_chip(substream);
++	struct snd_gcn_chan *ch = snd_pcm_substream_chip(substream);
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 
+-	/* set requested sample rate */
+ 	switch (runtime->rate) {
+ 	case 32000:
+-		ai_set_rate(chip->ai_base, 0);
++		if (!ch->hw->is_latte)
++			ai_set_rate(ch->hw->ai_base, 0);
+ 		break;
+ 	case 48000:
+-		ai_set_rate(chip->ai_base, 1);
++		if (!ch->hw->is_latte || ch->use_dma2)
++			ai_set_rate(ch->hw->ai_base, 1);
+ 		break;
+ 	default:
+ 		drv_printk(KERN_ERR, "unsupported rate %i\n", runtime->rate);
+@@ -257,33 +297,34 @@ static int snd_gcn_prepare(struct snd_pcm_substream *substream)
+ 
+ static int snd_gcn_trigger(struct snd_pcm_substream *substream, int cmd)
+ {
+-	struct snd_gcn *chip = snd_pcm_substream_chip(substream);
++	struct snd_gcn_chan *ch = snd_pcm_substream_chip(substream);
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
++	unsigned long flags;
+ 
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
+-		/* do something to start the PCM engine */
+ 		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-			chip->period_size = snd_pcm_lib_period_bytes(substream);
+-			chip->nperiods = snd_pcm_lib_buffer_bytes(substream) /
+-					 chip->period_size;
+-			chip->cur_period = 0;
+-			chip->stop_play = 0;
+-			chip->start_play = 1;
++			spin_lock_irqsave(&ch->hw->csr_lock, flags);
++			ch->period_size = snd_pcm_lib_period_bytes(substream);
++			ch->nperiods = snd_pcm_lib_buffer_bytes(substream) /
++				       ch->period_size;
++			ch->cur_period = 0;
++			ch->stop_play = 0;
++			ch->start_play = 1;
+ 
+-			chip->dma_addr = runtime->dma_addr;
+-			dma_sync_single_for_device(chip->dev,
+-				chip->dma_addr,
+-				chip->period_size,
+-				DMA_TO_DEVICE);
++			ch->dma_addr = runtime->dma_addr;
++			wmb();
+ 
+-			ai_dsp_load_sample(chip->dsp_base, chip->dma_addr,
+-					   chip->period_size);
+-			ai_dsp_start_sample(chip->dsp_base);
++			ai_dsp_load_sample(ch, ch->dma_addr, ch->period_size);
++			ai_dsp_start_sample(ch);
++			spin_unlock_irqrestore(&ch->hw->csr_lock, flags);
+ 		}
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
+-		chip->stop_play = 1;
++		spin_lock_irqsave(&ch->hw->csr_lock, flags);
++		ch->stop_play = 1;
++		ai_dsp_stop_sample(ch);
++		spin_unlock_irqrestore(&ch->hw->csr_lock, flags);
+ 		break;
+ 	default:
+ 		return -EINVAL;
+@@ -294,71 +335,110 @@ static int snd_gcn_trigger(struct snd_pcm_substream *substream, int cmd)
+ 
+ static snd_pcm_uframes_t snd_gcn_pointer(struct snd_pcm_substream *substream)
+ {
+-	struct snd_gcn *chip = snd_pcm_substream_chip(substream);
++	struct snd_gcn_chan *ch = snd_pcm_substream_chip(substream);
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	int left, bytes;
++	snd_pcm_uframes_t frames;
+ 
+-	left = ai_dsp_get_remaining_byte_count(chip->dsp_base);
+-	bytes = chip->period_size * (chip->cur_period + 1);
++	if (ch->start_play)
++		return 0;
+ 
+-	return bytes_to_frames(runtime, bytes - left);
++	left = ai_dsp_get_remaining_byte_count(ch);
++	if (left > ch->period_size)
++		left = ch->period_size;
++	bytes = ch->period_size * (ch->cur_period + 1);
++	frames = bytes_to_frames(runtime, bytes - left);
++	if (frames >= runtime->buffer_size)
++		frames = 0;
++
++	return frames;
++}
++
++static bool handle_chan_irq(struct snd_gcn_chan *ch, u16 csr, u16 *ack_bits)
++{
++	u16 int_bit;
++	bool notify = false;
++
++	if (!ch)
++		return false;
++
++	int_bit = ch->use_dma2 ? AI_CSR_AID2INT : AI_CSR_AIDINT;
++	if (!(csr & int_bit))
++		return false;
++
++	*ack_bits |= int_bit;
++
++	if (!ch->playback_substream || !ch->playback_substream->runtime) {
++		ai_dsp_stop_sample(ch);
++		return false;
++	}
++
++	if (ch->start_play) {
++		int next_period = (ch->nperiods > 1) ? 1 : 0;
++
++		ch->start_play = 0;
++		if (!ch->stop_play) {
++			dma_addr_t next_dma =
++				ch->playback_substream->runtime->dma_addr +
++				(next_period * ch->period_size);
++			wmb();
++			ai_dsp_load_sample(ch, next_dma, ch->period_size);
++		}
++	} else {
++		if (ch->stop_play) {
++			ai_dsp_stop_sample(ch);
++		} else {
++			int next_period;
++			dma_addr_t next_dma;
++
++			if (ch->cur_period < (ch->nperiods - 1))
++				ch->cur_period++;
++			else
++				ch->cur_period = 0;
++
++			next_period = (ch->cur_period < (ch->nperiods - 1))
++				? (ch->cur_period + 1) : 0;
++			next_dma = ch->playback_substream->runtime->dma_addr +
++				   (next_period * ch->period_size);
++
++			wmb();
++			ai_dsp_load_sample(ch, next_dma, ch->period_size);
++			notify = true;
++		}
++	}
++
++	return notify;
+ }
+ 
+ static irqreturn_t snd_gcn_interrupt(int irq, void *dev)
+ {
+-	struct snd_gcn *chip = dev;
++	struct snd_gcn_hw *hw = dev;
+ 	unsigned long flags;
+-	u16 csr;
++	u16 csr, ack_bits = 0;
++	bool notify_tv, notify_pad;
+ 
+-	/*
+-	 * This is a shared interrupt. Do nothing if it ain't ours.
+-	 */
+-	csr = in_be16(chip->dsp_base + AI_DSP_CSR);
+-	if (!(csr & AI_CSR_AIDINT))
++	spin_lock_irqsave(&hw->csr_lock, flags);
++	csr = in_be16(hw->dsp_base + AI_DSP_CSR);
++	notify_tv  = handle_chan_irq(hw->ch_tv, csr, &ack_bits);
++	notify_pad = handle_chan_irq(hw->ch_pad, csr, &ack_bits);
++
++	if (ack_bits) {
++		u16 out = (in_be16(hw->dsp_base + AI_DSP_CSR) & ~AI_CSR_W1C_ALL) | ack_bits;
++		out_be16(hw->dsp_base + AI_DSP_CSR, out);
++	}
++	spin_unlock_irqrestore(&hw->csr_lock, flags);
++
++	if (!ack_bits)
+ 		return IRQ_NONE;
+ 
+-	if (chip->start_play) {
+-		chip->start_play = 0;
+-	} else {
+-		/* stop current sample */
+-		ai_dsp_stop_sample(chip->dsp_base);
+-
+-		/* load next sample if we are not stopping */
+-		if (!chip->stop_play) {
+-			if (chip->cur_period < (chip->nperiods - 1))
+-				chip->cur_period++;
+-			else
+-				chip->cur_period = 0;
+-
+-			chip->dma_addr = chip->playback_substream->runtime->dma_addr
+-				   + (chip->cur_period * chip->period_size);
+-
+-		 	dma_sync_single_for_device(chip->dev,
+-			   	chip->dma_addr,
+-			   	chip->period_size,
+-			   	DMA_TO_DEVICE);
+-
+-			ai_dsp_load_sample(chip->dsp_base, chip->dma_addr,
+-					   chip->period_size);
+-			ai_dsp_start_sample(chip->dsp_base);
+-
+-			snd_pcm_period_elapsed(chip->playback_substream);
+-		}
+-	}
+-	/*
+-	 * Ack the AI DMA interrupt, going through lengths to only ack
+-	 * the audio part.
+-	 */
+-	local_irq_save(flags);
+-	csr = in_be16(chip->dsp_base + AI_DSP_CSR);
+-	csr &= ~(AI_CSR_PIINT | AI_CSR_ARINT | AI_CSR_DSPINT);
+-	out_be16(chip->dsp_base + AI_DSP_CSR, csr);
+-	local_irq_restore(flags);
++	if (notify_tv && hw->ch_tv && hw->ch_tv->playback_substream)
++		snd_pcm_period_elapsed(hw->ch_tv->playback_substream);
++	if (notify_pad && hw->ch_pad && hw->ch_pad->playback_substream)
++		snd_pcm_period_elapsed(hw->ch_pad->playback_substream);
+ 
+ 	return IRQ_HANDLED;
+ }
+ 
+-
+ static struct snd_pcm_ops snd_gcn_playback_ops = {
+ 	.open = snd_gcn_open,
+ 	.close = snd_gcn_close,
+@@ -370,170 +450,54 @@ static struct snd_pcm_ops snd_gcn_playback_ops = {
+ 	.pointer = snd_gcn_pointer,
+ };
+ 
+-static int snd_gcn_new_pcm(struct snd_gcn *chip)
++static int snd_gcn_create_card(struct snd_gcn_hw *hw, bool use_dma2,
++			       const char *card_id, const char *shortname,
++			       const char *longname, struct snd_gcn_chan **out_ch)
+ {
++	struct snd_card *card;
++	struct snd_gcn_chan *ch;
+ 	struct snd_pcm *pcm;
+ 	int retval;
+ 
+-	retval = snd_pcm_new(chip->card, chip->card->shortname, 0, 1, 0, &pcm);
++	retval = snd_card_new(hw->dev, index, card_id, THIS_MODULE,
++			      sizeof(struct snd_gcn_chan), &card);
+ 	if (retval < 0)
+ 		return retval;
+ 
+-	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK,
+-			&snd_gcn_playback_ops);
+-
+-	/* preallocate 64k buffer */
+-	snd_pcm_lib_preallocate_pages_for_all(pcm, SNDRV_DMA_TYPE_NONCOHERENT, chip->dev,
+-					      64 * 1024,
+-					      64 * 1024);
+-
+-	pcm->info_flags = 0;
+-	pcm->private_data = chip;
+-	strcpy(pcm->name, chip->card->shortname);
+-
+-	chip->pcm = pcm;
+-
+-	return 0;
+-}
+-
+-static void ai_shutdown(struct snd_gcn *chip)
+-{
+-	ai_dsp_stop_sample(chip->dsp_base);
+-	ai_disable_interrupts(chip->dsp_base);
+-}
+-
+-static int ai_init(struct snd_gcn *chip,
+-		   struct resource *dsp, struct resource *ai,
+-		   unsigned int irq)
+-{
+-	struct snd_card *card;
+-	int retval;
+-
+-	chip->dsp_base = ioremap(dsp->start, dsp->end - dsp->start + 1);
+-	chip->ai_base = ioremap(ai->start, ai->end - ai->start + 1);
+-	chip->irq = irq;
+-
+-	// HACK: stop transition audio on latte
+-	out_be16(chip->dsp_base + AI_DSP_MBOX_H, 0x8800);
+-	out_be16(chip->dsp_base + AI_DSP_MBOX_L, 0x0000);
+-
+-	chip->stop_play = 1;
+-	card = chip->card;
++	ch = (struct snd_gcn_chan *)card->private_data;
++	memset(ch, 0, sizeof(*ch));
++	ch->hw = hw;
++	ch->card = card;
++	ch->use_dma2 = use_dma2;
++	ch->stop_play = 1;
+ 
+ 	strcpy(card->driver, DRV_MODULE_NAME);
+-	strcpy(card->shortname, card->driver);
+-	sprintf(card->longname, "Nintendo GameCube Audio Interface");
++	strscpy(card->shortname, shortname, sizeof(card->shortname));
++	strscpy(card->longname, longname, sizeof(card->longname));
+ 
+-	/* PCM */
+-	retval = snd_gcn_new_pcm(chip);
+-	if (retval < 0)
+-		goto err_new_pcm;
+-
+-	retval = request_irq(chip->irq, snd_gcn_interrupt,
+-			     IRQF_SHARED,
+-			     card->shortname, chip);
+-	if (retval) {
+-		drv_printk(KERN_ERR, "unable to request IRQ %d\n", chip->irq);
+-		goto err_request_irq;
+-	}
+-	ai_enable_interrupts(chip->dsp_base);
+-
+-	gcn_audio = chip;
+-	retval = snd_card_register(card);
+-	if (retval) {
+-		drv_printk(KERN_ERR, "failed to register card\n");
+-		goto err_card_register;
+-	}
+-
+-	return 0;
+-
+-err_card_register:
+-	ai_disable_interrupts(chip->dsp_base);
+-	free_irq(chip->irq, chip);
+-err_request_irq:
+-err_new_pcm:
+-	iounmap(chip->dsp_base);
+-	iounmap(chip->ai_base);
+-	return retval;
+-}
+-
+-static void ai_exit(struct snd_gcn *chip)
+-{
+-	ai_dsp_stop_sample(chip->dsp_base);
+-	ai_disable_interrupts(chip->dsp_base);
+-
+-	free_irq(chip->irq, chip);
+-	iounmap(chip->dsp_base);
+-	iounmap(chip->ai_base);
+-}
+-
+-
+-/*
+- * Device interfaces.
+- *
+- */
+-
+-static int ai_do_shutdown(struct device *dev)
+-{
+-	struct snd_gcn *chip;
+-
+-	chip = dev_get_drvdata(dev);
+-	if (chip) {
+-		ai_shutdown(chip);
+-		return 0;
+-	}
+-	return -ENODEV;
+-}
+-
+-static int ai_do_probe(struct device *dev,
+-		       struct resource *dsp, struct resource *ai,
+-		       unsigned int irq)
+-{
+-	struct snd_card *card;
+-	struct snd_gcn *chip;
+-	int retval;
+-
+-	retval = snd_card_new(dev, index, id, THIS_MODULE, sizeof(struct snd_gcn), &card);
++	retval = snd_pcm_new(card, card->shortname, 0, 1, 0, &pcm);
+ 	if (retval < 0) {
+-		drv_printk(KERN_ERR, "failed to allocate card\n");
+-		return -ENOMEM;
+-	}
+-	chip = (struct snd_gcn *)card->private_data;
+-	memset(chip, 0, sizeof(*chip));
+-	chip->card = card;
+-	dev_set_drvdata(dev, chip);
+-	chip->dev = dev;
+-
+-	retval = ai_init(chip, dsp, ai, irq);
+-	if (retval)
+ 		snd_card_free(card);
+-
+-	return retval;
+-}
+-
+-static int ai_do_remove(struct device *dev)
+-{
+-	struct snd_gcn *chip;
+-
+-	chip = dev_get_drvdata(dev);
+-	if (chip) {
+-		ai_exit(chip);
+-		dev_set_drvdata(dev, NULL);
+-		snd_card_free(chip->card);
+-		return 0;
++		return retval;
+ 	}
+-	return -ENODEV;
+-}
+ 
+-/*
+- * OF Platform device interfaces.
+- *
+- */
++	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &snd_gcn_playback_ops);
++	snd_pcm_lib_preallocate_pages_for_all(pcm, SNDRV_DMA_TYPE_DEV, hw->dev,
++					      32 * 1024, 32 * 1024);
++	pcm->info_flags = 0;
++	pcm->private_data = ch;
++	strscpy(pcm->name, card->shortname, sizeof(pcm->name));
++	ch->pcm = pcm;
++
++	*out_ch = ch;
++	return 0;
++}
+ 
+ static int ai_of_probe(struct platform_device *odev)
+ {
+ 	struct resource dsp, ai;
+ 	struct device_node *dsp_np;
++	struct snd_gcn_hw *hw;
+ 	int retval;
+ 
+ 	retval = of_address_to_resource(odev->dev.of_node, 0, &ai);
+@@ -552,29 +516,159 @@ static int ai_of_probe(struct platform_device *odev)
+ 	}
+ 
+ 	retval = of_address_to_resource(dsp_np, 0, &dsp);
++	of_node_put(dsp_np);
+ 	if (retval) {
+ 		drv_printk(KERN_ERR, "no dsp io memory range found\n");
+ 		return -ENODEV;
+ 	}
+ 
+-	of_node_put(dsp_np);
+-
+ 	of_reserved_mem_device_init(&odev->dev);
+ 
+-	return ai_do_probe(&odev->dev,
+-			   &dsp, &ai, irq_of_parse_and_map(odev->dev.of_node, 0));
++	hw = devm_kzalloc(&odev->dev, sizeof(*hw), GFP_KERNEL);
++	if (!hw) {
++		of_reserved_mem_device_release(&odev->dev);
++		return -ENOMEM;
++	}
++	spin_lock_init(&hw->csr_lock);
++	hw->dev = &odev->dev;
++	hw->is_latte = of_device_is_compatible(odev->dev.of_node, "nintendo,latte-ai");
++	hw->dsp_base = ioremap(dsp.start, dsp.end - dsp.start + 1);
++	hw->ai_base = ioremap(ai.start, ai.end - ai.start + 1);
++	hw->irq = irq_of_parse_and_map(odev->dev.of_node, 0);
++	dev_set_drvdata(&odev->dev, hw);
++
++	if (hw->is_latte) {
++		void __iomem *resets = ioremap(0x0d800194, 4);
++		if (resets) {
++			u32 v = in_be32(resets);
++			if (!(v & 0x00400000)) {
++				out_be32(resets, v | 0x00400000);
++				(void)in_be32(resets);
++				udelay(100);
++			}
++			iounmap(resets);
++		}
++		out_be16(hw->dsp_base + AI_DSP_DMA_CTLLEN, 0);
++		out_be16(hw->dsp_base + AI_DSP_DMA2_CTLLEN, 0);
++		out_be16(hw->dsp_base + AI_DSP_CSR,
++			 AI_CSR_HALT | AI_CSR_AIDINT | AI_CSR_AID2INT |
++			 AI_CSR_ARINT | AI_CSR_DSPINT);
++	} else {
++		out_be16(hw->dsp_base + AI_DSP_MBOX_H, 0x8800);
++		out_be16(hw->dsp_base + AI_DSP_MBOX_L, 0x0000);
++	}
++
++	retval = snd_gcn_create_card(hw, hw->is_latte,
++				     hw->is_latte ? "WiiUTV" : id,
++				     hw->is_latte ? "Wii U TV Audio" : DRV_MODULE_NAME,
++				     hw->is_latte ? "Nintendo Wii U TV HDMI Audio"
++						  : "Nintendo GameCube Audio Interface",
++				     &hw->ch_tv);
++	if (retval)
++		goto err_unmap;
++
++	if (hw->is_latte) {
++		retval = snd_gcn_create_card(hw, false,
++					     "WiiUGamePad",
++					     "Wii U GamePad Audio",
++					     "Nintendo Wii U GamePad Speakers",
++					     &hw->ch_pad);
++		if (retval) {
++			drv_printk(KERN_WARNING, "GamePad audio card init failed (%d), continuing with TV only\n", retval);
++			hw->ch_pad = NULL;
++		}
++	}
++
++	retval = request_irq(hw->irq, snd_gcn_interrupt, IRQF_SHARED,
++			     DRV_MODULE_NAME, hw);
++	if (retval) {
++		drv_printk(KERN_ERR, "unable to request IRQ %d\n", hw->irq);
++		goto err_cards;
++	}
++
++	ai_enable_chan_irq(hw->ch_tv);
++	if (hw->ch_pad)
++		ai_enable_chan_irq(hw->ch_pad);
++
++	retval = snd_card_register(hw->ch_tv->card);
++	if (retval)
++		goto err_irq;
++
++	if (hw->ch_pad) {
++		retval = snd_card_register(hw->ch_pad->card);
++		if (retval) {
++			drv_printk(KERN_WARNING, "GamePad card register failed (%d)\n", retval);
++			ai_disable_chan_irq(hw->ch_pad);
++			snd_card_free(hw->ch_pad->card);
++			hw->ch_pad = NULL;
++		}
++	}
++
++	return 0;
++
++err_irq:
++	ai_disable_chan_irq(hw->ch_tv);
++	if (hw->ch_pad)
++		ai_disable_chan_irq(hw->ch_pad);
++	free_irq(hw->irq, hw);
++err_cards:
++	if (hw->ch_pad)
++		snd_card_free(hw->ch_pad->card);
++	if (hw->ch_tv)
++		snd_card_free(hw->ch_tv->card);
++err_unmap:
++	iounmap(hw->dsp_base);
++	iounmap(hw->ai_base);
++	of_reserved_mem_device_release(&odev->dev);
++	return retval;
++}
++
++static void ai_teardown(struct snd_gcn_hw *hw)
++{
++	if (hw->ch_tv) {
++		ai_dsp_stop_sample(hw->ch_tv);
++		ai_disable_chan_irq(hw->ch_tv);
++	}
++	if (hw->ch_pad) {
++		ai_dsp_stop_sample(hw->ch_pad);
++		ai_disable_chan_irq(hw->ch_pad);
++	}
++	free_irq(hw->irq, hw);
++	if (hw->ch_pad)
++		snd_card_free(hw->ch_pad->card);
++	if (hw->ch_tv)
++		snd_card_free(hw->ch_tv->card);
++	iounmap(hw->dsp_base);
++	iounmap(hw->ai_base);
+ }
+ 
+ static int __exit ai_of_remove(struct platform_device *odev)
+ {
+-	return ai_do_remove(&odev->dev);
++	struct snd_gcn_hw *hw = dev_get_drvdata(&odev->dev);
++
++	if (hw) {
++		ai_teardown(hw);
++		dev_set_drvdata(&odev->dev, NULL);
++	}
++	of_reserved_mem_device_release(&odev->dev);
++	return 0;
+ }
+ 
+ static void ai_of_shutdown(struct platform_device *odev)
+ {
+-	ai_do_shutdown(&odev->dev);
+-}
++	struct snd_gcn_hw *hw = dev_get_drvdata(&odev->dev);
+ 
++	if (hw) {
++		if (hw->ch_tv) {
++			ai_dsp_stop_sample(hw->ch_tv);
++			ai_disable_chan_irq(hw->ch_tv);
++		}
++		if (hw->ch_pad) {
++			ai_dsp_stop_sample(hw->ch_pad);
++			ai_disable_chan_irq(hw->ch_pad);
++		}
++	}
++}
+ 
+ static struct of_device_id ai_of_match[] = {
+ 	{ .compatible = "nintendo,flipper-ai" },
+@@ -596,11 +690,6 @@ static struct platform_driver ai_of_driver = {
+ 	.shutdown = ai_of_shutdown,
+ };
+ 
+-/*
+- * Module interfaces.
+- *
+- */
+-
+ static int __init ai_init_module(void)
+ {
+ 	drv_printk(KERN_INFO, "%s - version %s\n", DRV_DESCRIPTION,

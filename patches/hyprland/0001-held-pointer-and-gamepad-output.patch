@@ -1,0 +1,50 @@
+diff --git c/src/managers/input/InputManager.cpp w/src/managers/input/InputManager.cpp
+index b39f439..f86e991 100644
+--- c/src/managers/input/InputManager.cpp
++++ w/src/managers/input/InputManager.cpp
+@@ -390,8 +390,9 @@ void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, st
+ 
+     // if we are holding a pointer button,
+     // and we're not dnd-ing, don't refocus. Keep focus on last surface.
+-    if (!overridePos.has_value() && !PROTO::data->dndActive() && !m_currentlyHeldButtons.empty() && Desktop::focusState()->surface() &&
+-        Desktop::focusState()->surface()->m_mapped && g_pSeatManager->m_state.pointerFocus && !m_hardInput) {
++    // Hold focus even without keyboard focus (e.g. dragging off omarchy-bar onto an empty workspace).
++    if (!overridePos.has_value() && !PROTO::data->dndActive() && !m_currentlyHeldButtons.empty() && g_pSeatManager->m_state.pointerFocus &&
++        g_pSeatManager->m_state.pointerFocus->m_mapped && !m_hardInput) {
+         foundSurface = g_pSeatManager->m_state.pointerFocus.lock();
+ 
+         // IME popups aren't desktop-like elements
+@@ -400,7 +401,7 @@ void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, st
+         if (foundPopup) {
+             surfacePos             = foundPopup->globalBox().pos();
+             m_focusHeldByButtons   = true;
+-            m_refocusHeldByButtons = refocus;
++            m_refocusHeldByButtons = m_refocusHeldByButtons || refocus;
+         } else {
+             auto HLSurface = Desktop::View::CWLSurface::fromResource(foundSurface);
+ 
+@@ -417,6 +418,8 @@ void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, st
+                     else if (LS)
+                         pFoundLayerSurface = LS;
+ 
++                    m_focusHeldByButtons   = true;
++                    m_refocusHeldByButtons = m_refocusHeldByButtons || refocus;
+                 } else // reset foundSurface, find one normally
+                     foundSurface = nullptr;
+             } else // reset foundSurface, find one normally
+@@ -1386,6 +1389,15 @@ void CInputManager::setPointerConfigs() {
+         if (m->aq() && m->aq()->getLibinputHandle()) {
+             const auto LIBINPUTDEV = m->aq()->getLibinputHandle();
+ 
++            const auto OUTPUT = Config::mgr()->getDeviceString(devname, "output", "");
++            if (!OUTPUT.empty() && OUTPUT != STRVAL_EMPTY)
++                m->m_boundOutput = OUTPUT;
++            else if (devname.contains("wii-u-gamepad")) {
++                const auto TABOUT = Config::mgr()->getDeviceString(devname, "output", "input:tablet:output");
++                m->m_boundOutput  = (!TABOUT.empty() && TABOUT != STRVAL_EMPTY) ? TABOUT : "";
++            } else
++                m->m_boundOutput = "";
++
+             double     touchw = 0, touchh = 0;
+             const auto ISTOUCHPAD = libinput_device_has_capability(LIBINPUTDEV, LIBINPUT_DEVICE_CAP_POINTER) &&
+                 libinput_device_get_size(LIBINPUTDEV, &touchw, &touchh) == 0; // pointer with size is a touchpad

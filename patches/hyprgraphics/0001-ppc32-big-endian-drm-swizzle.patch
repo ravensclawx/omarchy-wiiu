@@ -1,0 +1,52 @@
+diff --git c/src/egl/Egl.cpp w/src/egl/Egl.cpp
+index bb67d00..32e2579 100644
+--- c/src/egl/Egl.cpp
++++ w/src/egl/Egl.cpp
+@@ -18,7 +18,11 @@ namespace Hyprgraphics::Egl {
+             .withAlpha        = true,
+             .alphaStripped    = DRM_FORMAT_XRGB8888,
+             .bytesPerBlock    = 4,
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++            .swizzle          = {SWIZZLE_GBAR},
++#else
+             .swizzle          = {SWIZZLE_BGRA},
++#endif
+         },
+         {
+             .drmFormat        = DRM_FORMAT_XRGB8888,
+@@ -28,7 +32,11 @@ namespace Hyprgraphics::Egl {
+             .withAlpha        = false,
+             .alphaStripped    = DRM_FORMAT_XRGB8888,
+             .bytesPerBlock    = 4,
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++            .swizzle          = {SWIZZLE_GBA1},
++#else
+             .swizzle          = {SWIZZLE_BGR1},
++#endif
+         },
+         {
+             .drmFormat        = DRM_FORMAT_XBGR8888,
+@@ -38,7 +46,11 @@ namespace Hyprgraphics::Egl {
+             .withAlpha        = false,
+             .alphaStripped    = DRM_FORMAT_XBGR8888,
+             .bytesPerBlock    = 4,
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++            .swizzle          = {SWIZZLE_ABG1},
++#else
+             .swizzle          = {SWIZZLE_RGB1},
++#endif
+         },
+         {
+             .drmFormat        = DRM_FORMAT_ABGR8888,
+@@ -48,7 +60,11 @@ namespace Hyprgraphics::Egl {
+             .withAlpha        = true,
+             .alphaStripped    = DRM_FORMAT_XBGR8888,
+             .bytesPerBlock    = 4,
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++            .swizzle          = {SWIZZLE_ABGR},
++#else
+             .swizzle          = {SWIZZLE_RGBA},
++#endif
+         },
+         {
+             .drmFormat        = DRM_FORMAT_BGR888,

@@ -1,0 +1,13 @@
+[Unit]
+Description=Expand Omarchy Wii U root partition on first boot
+ConditionPathExists=!/var/lib/wiiu-rootfs-expanded
+After=local-fs.target
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wiiu-expand-rootfs
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

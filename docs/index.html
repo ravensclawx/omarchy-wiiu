@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Omarchy for Wii U — Hardware-Accelerated Linux on Nintendo Wii U</title>
+  <meta name="description" content="Full hardware-accelerated Omarchy Linux running bare-metal on a Nintendo Wii U: 3-core PowerPC Espresso SMP, Latte GPU7 OpenGL 3.2, Hyprland Wayland, Dual-Head TV + GamePad, and Dual-Channel Audio.">
+
+  <!-- Open Graph / Twitter Card -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://ravensclawx.github.io/omarchy-wiiu/">
+  <meta property="og:title" content="Omarchy for Wii U — Bare-Metal Linux Desktop on Nintendo Wii U">
+  <meta property="og:description" content="3-core PowerPC SMP, hardware-accelerated Latte GPU7 OpenGL 3.2, Hyprland Wayland, Dual-Head TV + GamePad, HDMI + GamePad speakers, and a native GamePad bar plugin.">
+  <meta property="og:image" content="https://ravensclawx.github.io/omarchy-wiiu/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:url" content="https://ravensclawx.github.io/omarchy-wiiu/">
+  <meta name="twitter:title" content="Omarchy for Wii U — Bare-Metal Linux Desktop on Nintendo Wii U">
+  <meta name="twitter:description" content="Hardware-accelerated Hyprland + Omarchy Linux running bare-metal on a 2012 Nintendo Wii U. Flash an SD card and boot.">
+  <meta name="twitter:image" content="https://ravensclawx.github.io/omarchy-wiiu/assets/og-card.png">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
+
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <svg class="brand-icon" viewBox="0 0 26 16" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M3.2 1.2h19.6a2.6 2.6 0 0 1 2.6 2.6v8.4a2.6 2.6 0 0 1-2.6 2.6H3.2A2.6 2.6 0 0 1 .6 12.2V3.8a2.6 2.6 0 0 1 2.6-2.6ZM7.4 3.4h11.2v8.2H7.4V3.4ZM3.6 5.5h1.1v1.4h1.4V8H4.7v1.4H3.6V8H2.2V6.9h1.4V5.5Zm18.2.3a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6Zm-1.5 1.5a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6Zm3 0a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6Zm-1.5 1.5a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6ZM13 12.3a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5Z"/>
+        </svg>
+        <span>omarchy<span class="brand-accent">/wiiu</span></span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Gallery</a>
+        <a href="#install">Install</a>
+        <a href="#engineering">Under the Hood</a>
+        <a href="https://github.com/ravensclawx/omarchy-wiiu" class="nav-gh" target="_blank" rel="noopener">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="badge">
+          <span class="badge-dot"></span>
+          Linux 6.6.106 SMP · Mesa 26.3.3 · Hyprland 0.57.2 · Big-Endian PPC32
+        </div>
+        <h1>
+          <span class="gradient-text">Omarchy Linux,</span><br>
+          bare-metal on a Nintendo Wii U.
+        </h1>
+        <p class="hero-sub">
+          Full hardware-accelerated Wayland desktop on 2012 PowerPC silicon.
+          3-core Espresso SMP, Latte GPU7 OpenGL 3.2, dual-head TV + GamePad displays,
+          simultaneous HDMI &amp; GamePad audio, and a native GamePad control panel.
+        </p>
+
+        <div class="cta-row">
+          <a href="https://github.com/ravensclawx/omarchy-wiiu/releases/latest" class="btn btn-primary" target="_blank" rel="noopener">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Download SD Image
+          </a>
+          <a href="#install" class="btn btn-secondary">
+            3-Step Install Guide
+          </a>
+          <a href="https://github.com/ravensclawx/omarchy-wiiu" class="btn btn-ghost" target="_blank" rel="noopener">
+            Source &amp; Patches →
+          </a>
+        </div>
+
+        <div class="spec-strip">
+          <div class="spec-pill"><strong>CPU</strong> Espresso 3-Core @ 1.24 GHz</div>
+          <div class="spec-pill"><strong>GPU</strong> Latte RV770 · OpenGL 3.2</div>
+          <div class="spec-pill"><strong>Displays</strong> 720p TV + 480p GamePad</div>
+          <div class="spec-pill"><strong>Audio</strong> HDMI + GamePad Speakers</div>
+        </div>
+
+        <figure class="hero-shot">
+          <div class="window-chrome">
+            <span class="dot dot-r"></span>
+            <span class="dot dot-y"></span>
+            <span class="dot dot-g"></span>
+            <span class="chrome-title">nintendo,wup-101 — Live Framebuffer Capture (1280×720 @ 60 Hz)</span>
+          </div>
+          <img src="assets/gamepad-plugin.png" alt="Omarchy Linux running bare-metal on a Nintendo Wii U showing hardware OpenGL 3.2, dual-channel HDMI and GamePad audio, 3-core Espresso SMP, and the native Wii U GamePad bar plugin" width="1280" height="720">
+        </figure>
+      </div>
+    </section>
+
+    <!-- Hardware Features -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Hardware Support</span>
+          <h2>Not a framebuffer demo. Everything works.</h2>
+          <p>Built from the ground up for daily-usable speed on Wii U hardware—no software rendering fallback, no missing audio, no half-working peripherals.</p>
+        </div>
+
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-icon">⚡</div>
+            <h3>3-Core Espresso SMP</h3>
+            <p>All three PowerPC 750CL-derived Espresso cores online at 1.24 GHz on Linux 6.6.106 with custom Espresso PIC interrupt routing and full Big-Endian PPC32 ArchPower userspace.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">🎨</div>
+            <h3>Latte GPU7 Hardware Accel</h3>
+            <p>Full Mesa 26.3.3 <code>r600g</code> OpenGL 3.2 Core &amp; OpenGL ES 3.0 acceleration on the RV770-class Latte GPU, driving Hyprland 0.57.2 with smooth animations and zero lockups.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">🖥️</div>
+            <h3>Dual-Head TV + GamePad</h3>
+            <p>Drive your 1280×720 TV (<code>HDMI-A-1</code>) and 854×480 GamePad (<code>LVDS-1</code>) simultaneously. Switch live between <strong>Mirror TV</strong>, <strong>Extend</strong> (below TV), or <strong>Off</strong>.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">🔊</div>
+            <h3>Dual-Channel Latte Audio</h3>
+            <p>Both Latte DSP DMA engines run concurrently—exposing <strong>Wii U TV (HDMI)</strong> and <strong>Wii U GamePad Speakers / Headphone Jack</strong> as independent PipeWire audio sinks.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">🎮</div>
+            <h3>Native GamePad Bar Plugin</h3>
+            <p>Custom Omarchy Quickshell widget in the top bar: live battery level, 5-step backlight slider, LCD sleep/wake, power-saving mode, screen mode toggle, and native ♠ ♥ ♦ ♣ WPS pairing.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">👆</div>
+            <h3>Touchscreen &amp; Controller</h3>
+            <p>Resistive touchscreen with spike-filtered absolute pointer clicks &amp; drags that auto-tracks Mirror vs. Extend, plus full GamePad sticks/buttons with official Nintendo SDL2 mapping.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screenshots Gallery -->
+    <section id="screenshots" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Real Hardware Captures</span>
+          <h2>Straight off the Wii U’s GPU framebuffer.</h2>
+          <p>Every image below was captured live from a physical retail Wii U (<code>nintendo,wup-101</code>) over KMS.</p>
+        </div>
+
+        <div class="gallery-tabs" role="tablist">
+          <button class="tab active" data-target="shot-1" role="tab" aria-selected="true">Wii U GamePad Plugin + GL/Audio</button>
+          <button class="tab" data-target="shot-2" role="tab" aria-selected="false">System Specs (fastfetch)</button>
+          <button class="tab" data-target="shot-3" role="tab" aria-selected="false">Tiled Native Apps</button>
+        </div>
+
+        <div class="gallery-stage">
+          <figure class="shot-panel active" id="shot-1">
+            <img src="assets/gamepad-plugin.png" alt="Wii U GamePad bar popup with live battery, backlight, display modes, and hardware OpenGL / dual-channel audio output" loading="lazy">
+            <figcaption>Native <code>wiiu.gamepad</code> bar plugin controlling live backlight, display modes, power-saving, and WPS pairing alongside Mesa 26.3.3 OpenGL 3.2 and dual-channel ALSA/PipeWire cards.</figcaption>
+          </figure>
+          <figure class="shot-panel" id="shot-2">
+            <img src="assets/hero-fastfetch.png" alt="Omarchy fastfetch on nintendo,wup-101 showing Espresso 3-core CPU, AMD RV710 GPU, Hyprland 0.57.2, and Tokyo Night theme" loading="lazy">
+            <figcaption><code>fastfetch</code> on <code>nintendo,wup-101</code>: 3-core Espresso @ 1.24 GHz, Latte RV770 DRM, Hyprland 0.57.2, Tokyo Night, sitting under 400 MiB RAM out of 1.73 GiB.</figcaption>
+          </figure>
+          <figure class="shot-panel" id="shot-3">
+            <img src="assets/desktop-apps.png" alt="Tiled Omarchy desktop running Folio file manager, Omacalc, and terminal natively on Wii U" loading="lazy">
+            <figcaption>Native PPC32 Qt Quick &amp; Wayland apps (<code>Folio</code>, <code>Omacalc</code>, <code>foot</code>) tiled cleanly in Hyprland with full hardware compositing.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-Step Install -->
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Quick Start</span>
+          <h2>Boot Omarchy on your Wii U in 3 steps.</h2>
+          <p>Requires a modded Wii U (Aroma, Tiramisu, or EnvironmentLoader), an 8 GB+ SD card, and a USB keyboard &amp; mouse.</p>
+        </div>
+
+        <div class="steps">
+          <div class="step">
+            <div class="step-num">01</div>
+            <div class="step-body">
+              <h3>Download the release image</h3>
+              <p>Grab <code>omarchy-wiiu-sd.img.xz</code> from GitHub Releases. The compressed image is ready to flash directly—no manual extraction needed.</p>
+              <a href="https://github.com/ravensclawx/omarchy-wiiu/releases/latest" class="inline-link" target="_blank" rel="noopener">Open GitHub Releases →</a>
+            </div>
+          </div>
+
+          <div class="step">
+            <div class="step-num">02</div>
+            <div class="step-body">
+              <h3>Flash to an SD card</h3>
+              <p>Write it with <strong>Balena Etcher</strong>, <strong>Raspberry Pi Imager</strong> (<em>Use custom</em>), or from Linux/macOS with <code>dd</code>:</p>
+              <div class="code-box">
+                <pre><code id="cmd-dd">xzcat omarchy-wiiu-sd.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync</code></pre>
+                <button class="copy-btn" data-copy="cmd-dd" aria-label="Copy command">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="step">
+            <div class="step-num">03</div>
+            <div class="step-body">
+              <h3>Boot via Wii U homebrew</h3>
+              <p>Insert the SD card, launch <code>fw_img_payload</code> / <code>fw.img</code> via Aroma or Tiramisu, and pick <strong>Omarchy Linux (Wii U 3-Core SMP)</strong>. First boot auto-expands the root partition to fill your entire SD card and auto-logs into the desktop.</p>
+              <p class="muted">Default login: <code>omarchy</code> / <code>omarchy</code> (root: <code>omarchy</code>) — remember to change your password after connecting to Wi-Fi.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Engineering Deep-Dive -->
+    <section id="engineering" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">Under the Hood</span>
+          <h2>The hardware reverse-engineering that made it possible.</h2>
+          <p>Getting modern Wayland &amp; OpenGL 3.2 running reliably on a big-endian 32-bit PowerPC game console took deep fixes across the entire stack.</p>
+        </div>
+
+        <div class="grid-2">
+          <article class="tech-card">
+            <span class="tech-tag">Kernel · Radeon DRM</span>
+            <h3>Latte GPU7 (RV770) Command Ring &amp; Sync</h3>
+            <p>Reverse-engineered Nintendo’s <code>tcl.rpl</code> and <code>gx2.rpl</code> to match exact hardware <code>SURFACE_SYNC</code> flags (<code>ENGINE_ME | SH_ACTION_ENA</code>), <code>EVENT_WRITE</code>, and RV770 <code>max_backends=2</code> register init—plus crash-safe vblank flip draining when switching <code>LVDS-1</code> live under 60 FPS GPU load.</p>
+          </article>
+
+          <article class="tech-card">
+            <span class="tech-tag">Kernel · ALSA / DSP</span>
+            <h3>Simultaneous Dual-Channel Latte Audio</h3>
+            <p>Extended <code>snd-gcn</code> to drive both Latte DSP DMA channels concurrently inside the 128 KiB audio pool under a shared spinlock—routing DMA2 to TV HDMI (<code>WiiUTV</code>) and DMA1 to the GamePad speakers &amp; headphone jack (<code>WiiUGamePad</code>) at 48 kHz S16_BE.</p>
+          </article>
+
+          <article class="tech-card">
+            <span class="tech-tag">Compositor · Big-Endian PPC32</span>
+            <h3>Hyprland &amp; Hyprgraphics on Big-Endian</h3>
+            <p>Patched <code>hyprgraphics</code> with big-endian PPC32 DRM pixel-format swizzles so Wayland buffers render true colors, ported Omarchy’s <code>held-pointer-without-keyboard-focus</code> fix for smooth bar widget drag-off, and wired dynamic monitor binding for the GamePad touchscreen pointer.</p>
+          </article>
+
+          <article class="tech-card">
+            <span class="tech-tag">Userspace · DRH / Quickshell</span>
+            <h3>Bare-Metal GamePad Radio &amp; Touchscreen</h3>
+            <p>Built <code>wiiu-drc-ctl</code> and the <code>wiiu.gamepad</code> Omarchy bar plugin to speak directly to the Wii U’s internal 5 GHz DRH radio for backlight, power-saving, display sleep/wake, and authentic ♠ ♥ ♦ ♣ WPS pairing—paired with a 180 Hz resistive-debounced pointer driver.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Omarchy for Wii U</strong>
+        <p class="muted">Community port by <a href="https://github.com/ravensclawx" target="_blank" rel="noopener">@ravensclawx</a>. Built on <a href="https://omarchy.org" target="_blank" rel="noopener">Omarchy</a>, <a href="https://gitlab.com/linux-wiiu" target="_blank" rel="noopener">linux-wiiu</a>, and <a href="https://archpower.k1ss.org" target="_blank" rel="noopener">ArchPower</a>.</p>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/ravensclawx/omarchy-wiiu" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/ravensclawx/omarchy-wiiu/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/ravensclawx/omarchy-wiiu/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Screenshot tabs
+    document.querySelectorAll('.tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(b => {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
+        document.querySelectorAll('.shot-panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+        document.getElementById(btn.dataset.target).classList.add('active');
+      });
+    });
+
+    // Copy command buttons
+    document.querySelectorAll('.copy-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const text = document.getElementById(btn.dataset.copy).textContent.trim();
+        try {
+          await navigator.clipboard.writeText(text);
+          const prev = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = prev; }, 1600);
+        } catch {}
+      });
+    });
+  </script>
+</body>
+</html>
