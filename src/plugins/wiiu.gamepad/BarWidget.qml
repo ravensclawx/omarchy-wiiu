@@ -47,6 +47,10 @@ BarWidget {
       root.popupOpen = false
       return "closed"
     }
+    function toggleDeck(): string {
+      deckOverlay.sendCommand("toggle")
+      return "toggled"
+    }
   }
 
   function cleanText(v) {
@@ -143,6 +147,11 @@ BarWidget {
   Commons.Translations {
     id: strings
     directory: Qt.resolvedUrl("i18n")
+  }
+
+  DeckOverlay {
+    id: deckOverlay
+    enabledHost: !root.bar || !root.bar.screen || root.bar.screen.name === "HDMI-A-1"
   }
 
   Process {
@@ -329,36 +338,18 @@ BarWidget {
 
       PanelSeparator { foreground: Commons.Color.popups.text }
 
-      /* Backlight brightness 1..5 + LCD On/Off */
+      /* Backlight brightness 1..5 */
       Column {
         width: parent.width
         spacing: Style.space(6)
 
-        Row {
-          width: parent.width
-
-          Text {
-            textFormat: Text.PlainText
-            text: "󰃠  " + strings.t("section.brightness")
-            color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.8)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            font.bold: true
-            width: parent.width - lcdToggleBtn.implicitWidth
-            anchors.verticalCenter: parent.verticalCenter
-          }
-
-          Button {
-            id: lcdToggleBtn
-            bordered: true
-            selected: root.lcdMode === "on"
-            text: root.lcdMode === "off" ? strings.t("lcd.off") : strings.t("lcd.on")
-            fontSize: Style.font.caption
-            horizontalPadding: Style.space(8)
-            verticalPadding: Style.space(3)
-            foreground: Commons.Color.popups.text
-            onClicked: root.runCtl(["lcd", root.lcdMode === "off" ? "on" : "standby"])
-          }
+        Text {
+          textFormat: Text.PlainText
+          text: "󰃠  " + strings.t("section.brightness")
+          color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.8)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          font.bold: true
         }
 
         Row {
@@ -418,7 +409,7 @@ BarWidget {
 
       PanelSeparator { foreground: Commons.Color.popups.text }
 
-      /* GamePad Screen Streaming: Mirror / Extend / Off */
+      /* GamePad Screen Streaming: Extend / Mirror TV / Off */
       Column {
         width: parent.width
         spacing: Style.space(6)
@@ -439,17 +430,7 @@ BarWidget {
           Button {
             width: (parent.width - Style.space(12)) / 3
             bordered: true
-            selected: root.streamMode === "mirror" || (root.streamMode === "legacy" && root.lcdMode === "on")
-            text: strings.t("stream.mirror")
-            fontSize: Style.font.caption
-            foreground: Commons.Color.popups.text
-            onClicked: root.runCtl(["stream", "mirror"])
-          }
-
-          Button {
-            width: (parent.width - Style.space(12)) / 3
-            bordered: true
-            selected: root.streamMode === "extend"
+            selected: root.streamMode === "extend" && root.lcdMode !== "off"
             text: strings.t("stream.extend")
             fontSize: Style.font.caption
             foreground: Commons.Color.popups.text
@@ -459,7 +440,17 @@ BarWidget {
           Button {
             width: (parent.width - Style.space(12)) / 3
             bordered: true
-            selected: root.streamMode === "off" || (root.streamMode === "legacy" && root.lcdMode === "off")
+            selected: (root.streamMode === "mirror" || root.streamMode === "legacy") && root.lcdMode !== "off"
+            text: strings.t("stream.mirror")
+            fontSize: Style.font.caption
+            foreground: Commons.Color.popups.text
+            onClicked: root.runCtl(["stream", "mirror"])
+          }
+
+          Button {
+            width: (parent.width - Style.space(12)) / 3
+            bordered: true
+            selected: root.streamMode === "off" || root.lcdMode === "off"
             text: strings.t("stream.off")
             fontSize: Style.font.caption
             foreground: Commons.Color.popups.text

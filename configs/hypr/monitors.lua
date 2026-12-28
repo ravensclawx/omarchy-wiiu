@@ -39,6 +39,6 @@
 -- Wii U HDMI TV output (1280x720): native 1x scale instead of 2x fallback when EDID physical size is 0x0.
 hl.monitor({ output = "HDMI-A-1", mode = "1280x720@59.97", position = "0x0", scale = 1 })
 hl.env("GDK_SCALE", "1")
--- Wii U GamePad display (D2CRTC -> DRH 854x480@60): mirror TV by default; switchable live via GamePad bar plugin.
-hl.monitor({ output = "LVDS-1", mode = "preferred", position = "auto", scale = 1, mirror = "HDMI-A-1" })
-hl.config({ input = { tablet = { output = "HDMI-A-1" } } })
+-- Wii U GamePad display (D2CRTC -> DRH 854x480@60): extend below TV by default; Mirror TV & Off available via GamePad bar plugin.
+hl.monitor({ output = "LVDS-1", mode = "854x480@60", position = "213x720", scale = 1 })
+hl.config({ input = { tablet = { output = "LVDS-1" } } })

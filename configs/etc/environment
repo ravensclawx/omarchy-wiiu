@@ -1,5 +1,7 @@
 MESA_LOADER_DRIVER_OVERRIDE=r600
 MESA_GLES_VERSION_OVERRIDE=3.0
-R600_DEBUG=nosb,nohyperz,notiling
+R600_DEBUG=nosb,nohyperz,noscanouttiling
 WEBKIT_DISABLE_DMABUF_RENDERER=1
+NO_AT_BRIDGE=1
+GTK_A11Y=none
 SDL_GAMECONTROLLERCONFIG=030007bb7e0500004103000011010000,Nintendo Wii U GamePad,a:b1,b:b0,x:b2,y:b3,back:b8,guide:b10,start:b9,leftstick:b11,rightstick:b12,leftshoulder:b4,rightshoulder:b5,dpup:b13,dpdown:b14,dpleft:b15,dpright:b16,leftx:a0,lefty:a1,rightx:a2,righty:a3,lefttrigger:b6,righttrigger:b7,crc:bb07,hint:SDL_GAMECONTROLLER_USE_BUTTON_LABELS:=1,platform:Linux

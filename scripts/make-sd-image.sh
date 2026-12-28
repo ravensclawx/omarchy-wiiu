@@ -4,7 +4,8 @@ set -euo pipefail
 WORK="${WORK:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 ROOTFS="$WORK/rootfs"
 KBUILD="$WORK/linux-wiiu/build-omarchy"
-FW_IMG="$WORK/linux-loader/fw-upstream.img"
+FW_IMG="${FW_IMG:-$WORK/linux-loader/fw.img}"
+[ -f "$FW_IMG" ] || FW_IMG="$WORK/linux-loader/fw-upstream.img"
 PAYLOAD_ELF="$WORK/linux-loader/fw_img_payload/wiiu/payload.elf"
 OUT_IMG="${1:-$WORK/images/omarchy-wiiu-sd.img}"
 PART1_MB=256
@@ -57,7 +58,7 @@ default=omarchy
 [profile:omarchy]
 name=Omarchy Linux (Wii U 3-Core SMP)
 kernel=sdmc:/linux/dtbImage.wiiu
-cmdline=root=/dev/mmcblk0p2 rootwait rw console=tty0 loglevel=4 systemd.show_status=true
+cmdline=root=/dev/mmcblk0p2 rootwait rw quiet loglevel=0 rd.udev.log_level=0 logo.nologo vt.global_cursor_default=0 fbcon=map:9 systemd.show_status=false console=tty3
 
 [profile:omarchy-1core]
 name=Omarchy Linux (Wii U 1-Core Fallback)

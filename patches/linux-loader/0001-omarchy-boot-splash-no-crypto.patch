@@ -1,0 +1,224 @@
+diff --git i/arm/application.c w/arm/application.c
+index fc0b51e..c0fda3b 100644
+--- i/arm/application.c
++++ w/arm/application.c
+@@ -92,7 +92,7 @@ static void SRAM_TEXT poweroff(bool reset) {
+ static void SRAM_TEXT NORETURN app_run_sram() {
+ 	// Uncomment to completely erase linux-loader from MEM2
+ 	// memset32((void*)0x10000000, 0, 0x800000);
+-	gfx_clear(GFX_DRC, BLACK);
++	// Keep the Omarchy boot splash intact on both TV and GamePad through Linux handoff
+ 	// Start the PowerPC
+ 	write32(0x14000000, ppc_entry);
+ 	for (;;) {
+diff --git i/arm/main.c w/arm/main.c
+index 430941b..71221fd 100644
+--- i/arm/main.c
++++ w/arm/main.c
+@@ -53,9 +53,10 @@ void wifi_init(void) {
+ }
+ 
+ void NORETURN _main(void *base) {
+-	// Set up framebuffer/logging
++	// Set up framebuffer/logging and show seamless Omarchy boot splash
+ 	abif_gpu_setup();
+-	gfx_clear(GFX_ALL, BLACK);
++	gfx_clear(GFX_ALL, 0xFF1A1B26u);
++	gfx_draw_logo(GFX_ALL);
+ 	printf("Hello World!\n");
+ 
+ 	// Initialize everything
+diff --git i/arm/video/gfx.c w/arm/video/gfx.c
+index 71b1237..d9874c9 100644
+--- i/arm/video/gfx.c
++++ w/arm/video/gfx.c
+@@ -9,7 +9,7 @@
+  */
+ 
+ #include "gfx.h"
+-#include "lw-logo.h"
++#include "omarchy-logo.h"
+ #include "system/serial.h"
+ #include <stdio.h>
+ 
+@@ -83,42 +83,37 @@ void SRAM_TEXT gfx_clear(gfx_screen_t screen, u32 color)
+ 	    for(int i = 0; i < fbs[screen].width * fbs[screen].height; i++)
+ 	        fbs[screen].ptr[i] = color;
+ 
+-	    gfx_draw_logo(screen);
+-
+ 	    fbs[screen].current_x = 10;
+ 	    fbs[screen].current_y = 10;
+ 	}
+ }
+ 
+-#define LOGO_TV_SCALE 13
+-#define LOGO_DRC_SCALE 8
+-#define LOGO_X(gfx, scale) ((fbs[gfx].width - (LOGO_W * scale)) / 2)
+-#define LOGO_Y(gfx, scale) ((fbs[gfx].height - (LOGO_H * scale)) / 2)
++/* Draw the exact 81x19 5-band shaded Omarchy wordmark at the exact pixel
++ * coordinates used by Omarchy's startup-cover.qml:
++ *   TV  (1280x720): 810x190 centered at (235, 265)
++ *   DRC (854x480 in 896x504 FB): 774x182 centered at (40, 149) */
++void gfx_draw_logo(gfx_screen_t screen) {
++	if (screen == GFX_ALL) {
++		gfx_draw_logo(GFX_TV);
++		gfx_draw_logo(GFX_DRC);
++		return;
++	}
++	int vis_w = (screen == GFX_TV) ? 1280 : 854;
++	int vis_h = (screen == GFX_TV) ? 720  : 480;
++	int lw    = (screen == GFX_TV) ? 810  : 774;
++	int lh    = (screen == GFX_TV) ? 190  : 182;
++	int ox    = (vis_w - lw) / 2;
++	int oy    = (vis_h - lh) / 2;
++	int stride = fbs[screen].width;
+ 
+-void SRAM_TEXT gfx_draw_logo(gfx_screen_t screen) {
+-	if (screen == GFX_TV) {
+-		for (int y = 0; y < LOGO_H; y++) {
+-			for (int x = 0; x < LOGO_W; x++) {
+-				for (int y2 = 0; y2 < LOGO_TV_SCALE; y2++) {
+-					for (int x2 = 0; x2 < LOGO_TV_SCALE; x2++) {
+-						int x3 = (x * LOGO_TV_SCALE) + x2 + LOGO_X(GFX_TV, LOGO_TV_SCALE);
+-						int y3 = (y * LOGO_TV_SCALE) + y2 + LOGO_Y(GFX_TV, LOGO_TV_SCALE);
+-						fbs[screen].ptr[x3 + y3*fbs[screen].width] = ((uint32_t*)lw_logo)[x + y*LOGO_W];
+-					}
+-				}
+-			}
+-		}
+-	} else if (screen == GFX_DRC) {
+-		for (int y = 0; y < LOGO_H; y++) {
+-			for (int x = 0; x < LOGO_W; x++) {
+-				for (int y2 = 0; y2 < LOGO_DRC_SCALE; y2++) {
+-					for (int x2 = 0; x2 < LOGO_DRC_SCALE; x2++) {
+-						int x3 = (x * LOGO_DRC_SCALE) + x2 + LOGO_X(GFX_DRC, LOGO_DRC_SCALE);
+-						int y3 = (y * LOGO_DRC_SCALE) + y2 + LOGO_Y(GFX_DRC, LOGO_DRC_SCALE);
+-						fbs[screen].ptr[x3 + y3*fbs[screen].width] = ((uint32_t*)lw_logo)[x + y*LOGO_W];
+-					}
+-				}
+-			}
++	for (int dy = 0; dy < lh; dy++) {
++		int row = (dy * OMARCHY_LOGO_H) / lh;
++		u32 col_px = omarchy_logo_row_color[row];
++		u32 *dst = &fbs[screen].ptr[(oy + dy) * stride + ox];
++		for (int dx = 0; dx < lw; dx++) {
++			int col = (dx * OMARCHY_LOGO_W) / lw;
++			if (omarchy_logo_bits[row][col >> 3] & (1u << (col & 7)))
++				dst[dx] = col_px;
+ 		}
+ 	}
+ }
+@@ -177,23 +172,7 @@ void SRAM_TEXT gfx_draw_string(gfx_screen_t screen, const char* str, int x, int
+ }
+ 
+ void SRAM_TEXT sram_print(const char* msg) {
+-	gfx_screen_t screen = GFX_DRC;
+-	int lines = 0;
+-	int width = fbs[screen].current_x;
+-	for (int k = 0; msg[k]; k++) {
+-		width += CHAR_SIZE_X;
+-		if (width >= fbs[screen].width || msg[k] == '\n') {
+-			lines += 10;
+-			width = 0;
+-		}
+-	}
+-	if (fbs[screen].current_y + lines >= fbs[screen].height - 20) {
+-		gfx_clear(screen, BLACK);
+-	}
+-	gfx_draw_string(screen, msg, fbs[screen].current_x, fbs[screen].current_y, WHITE);
+-
+-	fbs[screen].current_y += lines;
+-	fbs[screen].current_x = width;
++	(void)msg;
+ }
+ 
+ void SRAM_TEXT sram_print_hex(u32 hex) {
+@@ -233,14 +212,13 @@ int printf(const char* fmt, ...)
+ 		}
+ 	}
+ 
+-	//for(int i = 0; i < GFX_ALL; i++) {
++	if (str[0] == '[' && str[1] == 'F' && str[2] == 'A' && str[3] == 'T' && str[4] == 'L' && str[5] == ']') {
+ 		if(fbs[GFX_DRC].current_y + lines >= fbs[GFX_DRC].height - 20)
+ 			gfx_clear(GFX_DRC, BLACK);
+ 
+ 		gfx_draw_string(GFX_DRC, str, /* current_x */ 10, fbs[GFX_DRC].current_y, WHITE);
+-		//current_x += strlen(last_line);
+ 		fbs[GFX_DRC].current_y += lines;
+-	//}
++	}
+ 
+     for (int k = 0; str[k]; k++) {
+         serial_send(str[k]);
+diff --git i/arm/video/omarchy-logo.h w/arm/video/omarchy-logo.h
+new file mode 100644
+index 0000000..5eecb32
+--- /dev/null
++++ w/arm/video/omarchy-logo.h
+@@ -0,0 +1,43 @@
++/* Auto-generated exact 81x19 Omarchy wordmark (matches default/splash/ui/Logo.qml) */
++#ifndef OMARCHY_LOGO_HEADER_H
++#define OMARCHY_LOGO_HEADER_H
++
++#include <stdint.h>
++
++#define OMARCHY_LOGO_W 81
++#define OMARCHY_LOGO_H 19
++#define OMARCHY_SPLASH_BG 0xFF1A1B26u
++
++/* 5-band vertical shading for Wii U Night splash_accent (#a8cd76):
++ * rows 0..4, 5..6, 7..10, 11..13, 14..18 */
++static const uint32_t omarchy_logo_row_color[OMARCHY_LOGO_H] = {
++    0xFFDEECCBu, 0xFFDEECCBu, 0xFFDEECCBu, 0xFFDEECCBu, 0xFFDEECCBu,
++    0xFFC2DC9Fu, 0xFFC2DC9Fu,
++    0xFFA8CD76u, 0xFFA8CD76u, 0xFFA8CD76u, 0xFFA8CD76u,
++    0xFF6F8B4Au, 0xFF6F8B4Au, 0xFF6F8B4Au,
++    0xFF404C2Fu, 0xFF404C2Fu, 0xFF404C2Fu, 0xFF404C2Fu, 0xFF404C2Fu,
++};
++
++static const uint8_t omarchy_logo_bits[OMARCHY_LOGO_H][11] = {
++    { 0x00, 0x00, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
++    { 0x7c, 0xe0, 0xff, 0xc0, 0x1f, 0xfe, 0xf0, 0x87, 0x08, 0x44, 0x00 },
++    { 0xfe, 0xf0, 0xff, 0xe1, 0x1f, 0xff, 0xf8, 0xc7, 0x18, 0xc6, 0x00 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0x9c, 0xe3, 0x1c, 0xe7, 0x38, 0xc7, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0x9c, 0xe3, 0x1c, 0xe7, 0x38, 0xc7, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0x9c, 0xe3, 0x1c, 0xe3, 0x38, 0xc7, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0x9c, 0xe3, 0x1c, 0xe1, 0x38, 0xc7, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0x9c, 0xe3, 0x1c, 0xe0, 0x38, 0xc7, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0xfb, 0xdf, 0x7f, 0x1c, 0xf0, 0x7f, 0xff, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0xfb, 0xdf, 0x3f, 0x1c, 0xf8, 0x3f, 0xff, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0x9c, 0x03, 0x1c, 0xe0, 0x38, 0xc0, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0xdc, 0xff, 0x1c, 0xe1, 0x38, 0xc6, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0xdc, 0xff, 0x1c, 0xe3, 0x38, 0xc7, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0x9c, 0xe3, 0x1c, 0xe7, 0x38, 0xc7, 0x01 },
++    { 0xc7, 0x39, 0x8e, 0x73, 0x9c, 0xe3, 0x1c, 0xe7, 0x38, 0xc7, 0x01 },
++    { 0xfe, 0x30, 0x8e, 0x71, 0x8c, 0xe3, 0xfc, 0xe3, 0x18, 0xfe, 0x00 },
++    { 0x7c, 0x20, 0x8e, 0x70, 0x84, 0xe3, 0xfc, 0xe1, 0x08, 0x7c, 0x00 },
++    { 0x00, 0x00, 0x00, 0x00, 0x80, 0x63, 0x00, 0x00, 0x00, 0x00, 0x00 },
++    { 0x00, 0x00, 0x00, 0x00, 0x80, 0x23, 0x00, 0x00, 0x00, 0x00, 0x00 },
++};
++
++#endif /* OMARCHY_LOGO_H */
+diff --git i/castify.py w/castify.py
+index b593c74..cffc623 100644
+--- i/castify.py
++++ w/castify.py
+@@ -7,12 +7,11 @@ from base64 import b16decode
+ from Cryptodome.Cipher import AES
+ from Cryptodome.Hash import SHA
+ 
+-#To get the IV: Compile dimok789/FIX94's iosuhax, copy them out of scripts/keys.py.
+-#make sure to capitalise all the letters
+-key = b16decode(b"B5XXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")
+-iv = b16decode(b"91XXXXXXXXXXXXXXXXXXXXXXXXXXXXXX")
+-
+-no_crypto = False
++# Unencrypted homebrew ancast mode (hb_flags |= 1, supported natively by
++# wiiu-env/fw_img_payload v0.2+ — requires zero proprietary keys).
++no_crypto = True
++key = b""
++iv = b""
+ 
+ loaderfile = sys.argv[1]
+ elffile = sys.argv[2]

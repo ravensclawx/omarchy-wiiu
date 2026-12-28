@@ -96,6 +96,140 @@ for unit in sleep.target suspend.target hibernate.target hybrid-sleep.target; do
     sudo ln -sf /dev/null "$ROOTFS/etc/systemd/system/$unit"
 done
 
+# Prevent brief Latte GPIO 0 (KEY_POWER) pulses from immediately powering off Omarchy;
+# short press is handled safely by Hyprland's Power Menu, long press powers off.
+sudo mkdir -p "$ROOTFS/etc/systemd/logind.conf.d"
+sudo tee "$ROOTFS/etc/systemd/logind.conf.d/10-wiiu-powerkey.conf" >/dev/null <<'EOF'
+[Login]
+HandlePowerKey=ignore
+HandlePowerKeyLongPress=poweroff
+EOF
+
+# Wii U Espresso Asymmetric L2 Cache (CPU 1 = 2048 KiB L2, CPU 0/2 = 512 KiB L2) & I/O performance tuning
+sudo mkdir -p "$ROOTFS/etc/systemd/user/wayland-wm@hyprland.desktop.service.d" \
+              "$ROOTFS/etc/systemd/user/app-graphical.slice.d" \
+              "$ROOTFS/etc/sysctl.d" "$ROOTFS/etc/udev/rules.d" \
+              "$ROOTFS/usr/local/bin" "$ROOTFS/etc/systemd/system/graphical.target.wants"
+
+sudo tee "$ROOTFS/etc/systemd/user/wayland-wm@hyprland.desktop.service.d/10-wiiu-perf.conf" >/dev/null <<'EOF'
+[Service]
+Nice=-12
+CPUAffinity=1
+EOF
+
+sudo tee "$ROOTFS/etc/systemd/user/app-graphical.slice.d/10-wiiu-perf.conf" >/dev/null <<'EOF'
+[Slice]
+CPUAffinity=0 1 2
+EOF
+
+sudo tee "$ROOTFS/etc/sysctl.d/99-wiiu-perf.conf" >/dev/null <<'EOF'
+# Wii U Espresso (1.7 GiB RAM + MLC Btrfs + ZRAM) latency & cache tuning
+vm.vfs_cache_pressure = 20
+vm.dirty_writeback_centisecs = 1500
+vm.dirty_expire_centisecs = 3000
+vm.dirty_background_ratio = 5
+vm.dirty_ratio = 15
+vm.swappiness = 10
+vm.page-cluster = 0
+vm.stat_interval = 10
+kernel.sched_autogroup_enabled = 1
+kernel.printk = 0 0 0 0
+EOF
+
+sudo tee "$ROOTFS/etc/udev/rules.d/60-wiiu-sd-perf.rules" >/dev/null <<'EOF'
+# Wii U flash storage tuning: zero-overhead scheduler, 512 KiB readahead, CPU-local I/O completion
+ACTION=="add|change", KERNEL=="mmcblk[0-9]", ATTR{queue/scheduler}="none", ATTR{queue/read_ahead_kb}="512", ATTR{queue/rq_affinity}="2", ATTR{queue/add_random}="0"
+ACTION=="add|change", KERNEL=="dm-[0-9]*", ATTR{queue/read_ahead_kb}="512", ATTR{queue/add_random}="0"
+EOF
+
+sudo tee "$ROOTFS/etc/systemd/system/wiiu-boot-splash.service" >/dev/null <<'EOF'
+[Unit]
+Description=Wii U Seamless Dual-Head DRM Omarchy Boot Splash
+DefaultDependencies=no
+After=dev-dri-card0.device
+Before=getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/wiiu-boot-splash
+StandardOutput=null
+StandardError=null
+EOF
+
+sudo tee "$ROOTFS/etc/udev/rules.d/61-wiiu-boot-splash.rules" >/dev/null <<'EOF'
+# Launch dual-head DRM Omarchy boot splash the instant radeon KMS creates card0
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card0", TAG+="systemd", ENV{SYSTEMD_WANTS}="wiiu-boot-splash.service"
+EOF
+
+# Tune Quickshell launch for Wii U: single shared GL render loop + CPU 2,1 affinity
+if [ -f "$ROOTFS/usr/share/omarchy/bin/omarchy-launch-shell" ]; then
+    sudo sed -i 's/wiiu_qs_prefix=(taskset -c 1 nice -n 5)/wiiu_qs_prefix=(taskset -c 2,1)/g' "$ROOTFS/usr/share/omarchy/bin/omarchy-launch-shell"
+    sudo sed -i 's/wiiu_cov_prefix=(taskset -c 1 nice -n 5)/wiiu_cov_prefix=(taskset -c 2,1)/g' "$ROOTFS/usr/share/omarchy/bin/omarchy-launch-shell"
+    if ! grep -q "QSG_RENDER_LOOP=" "$ROOTFS/usr/share/omarchy/bin/omarchy-launch-shell"; then
+        sudo sed -i 's/QS_DISABLE_FILE_WATCHER=1/QSG_RENDER_LOOP=basic QS_DISABLE_FILE_WATCHER=1/g' "$ROOTFS/usr/share/omarchy/bin/omarchy-launch-shell"
+    fi
+fi
+
+sudo tee "$ROOTFS/usr/local/bin/wiiu-cpu-tune" >/dev/null <<'EOF'
+#!/bin/bash
+# Wii U Espresso Asymmetric L2 Cache Optimizer:
+#   CPU 0 (512 KiB L2): handles all hardware IRQs + background daemons
+#   CPU 1 (2048 KiB L2 - 4x larger!): dedicated to Hyprland compositor
+#   CPU 2 (512 KiB L2) + burst to CPU 1: Quickshell, foot-server, Xwayland, foreground apps
+
+pin_proc() {
+    local cpus="$1" nice_val="$2" name="$3"
+    local pids tid comm
+    pids=$(pgrep -x "$name" 2>/dev/null || true)
+    for p in $pids; do
+        taskset -a -pc "$cpus" "$p" >/dev/null 2>&1 || true
+        if [[ -n "$nice_val" ]]; then
+            for tid in /proc/"$p"/task/*; do
+                tid=${tid##*/}
+                comm=$(cat "/proc/$p/task/$tid/comm" 2>/dev/null || true)
+                [[ "$comm" == *":disk$"* ]] && continue
+                renice -n "$nice_val" -p "$tid" >/dev/null 2>&1 || true
+            done
+        fi
+    done
+}
+
+pin_proc 1 -12 Hyprland
+pin_proc 2,1 -4 quickshell
+pin_proc 2,1 -4 foot
+pin_proc 2,1 -2 Xwayland
+
+for bg in NetworkManager udisksd polkitd gvfsd gvfsd-metadata \
+          at-spi-bus-launcher at-spi2-registryd wireplumber pipewire \
+          systemd-journald systemd-resolved bluetoothd iwd dconf-service \
+          xdg-permission-store xdg-desktop-portal xdg-desktop-portal-gtk \
+          gdbus uwsm wiiu-gamepad-deck; do
+    pin_proc 0 "" "$bg"
+done
+
+for pat in "screensaver\.py" "omarchy-drive-automount" "omarchy-hyprland-monitor-watch"; do
+    for p in $(pgrep -f "$pat" 2>/dev/null || true); do
+        taskset -a -pc 0 "$p" >/dev/null 2>&1 || true
+    done
+done
+EOF
+sudo chmod 755 "$ROOTFS/usr/local/bin/wiiu-cpu-tune"
+
+sudo tee "$ROOTFS/etc/systemd/system/wiiu-cpu-tune.service" >/dev/null <<'EOF'
+[Unit]
+Description=Wii U Espresso Asymmetric L2 Cache CPU Affinity Tuner
+After=graphical.target
+
+[Service]
+Type=simple
+CPUAffinity=0
+ExecStart=/bin/bash -c "for i in $(seq 1 30); do pgrep -x quickshell >/dev/null && break; sleep 1; done; sleep 3; /usr/local/bin/wiiu-cpu-tune"
+
+[Install]
+WantedBy=graphical.target
+EOF
+sudo ln -sf /etc/systemd/system/wiiu-cpu-tune.service "$ROOTFS/etc/systemd/system/graphical.target.wants/wiiu-cpu-tune.service"
+
 # Stock /etc/skel (excluding nvim lazygit bloat if not needed, keeping omarchy configs & migrations)
 sudo mkdir -p "$ROOTFS/etc/skel/.config" "$ROOTFS/etc/skel/.local/state/omarchy"
 sudo rsync -a /usr/share/omarchy/config/ "$ROOTFS/etc/skel/.config/"
@@ -147,17 +281,23 @@ x-scheme-handler/https=org.gnome.Epiphany.desktop
 text/html=org.gnome.Epiphany.desktop
 MIME
 
+touch "$HOME/.hushlogin"
+
 cat > "$HOME/.bash_profile" << "PROFILE"
 [[ -f ~/.bashrc ]] && . ~/.bashrc
 
 if [[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && "$(tty 2>/dev/null)" == "/dev/tty1" ]]; then
+    cat /usr/share/omarchy/default/hypr/*.lua \
+        /usr/share/omarchy/default/hypr/*/*.lua \
+        "$HOME"/.config/hypr/*.lua \
+        "$HOME"/.local/state/omarchy/current/theme/*.lua >/dev/null 2>&1 || true
     export MESA_LOADER_DRIVER_OVERRIDE=r600
     export MESA_GLES_VERSION_OVERRIDE=3.0
     export R600_DEBUG=nosb,nohyperz,noscanouttiling
     if command -v uwsm >/dev/null 2>&1 && uwsm check may-start >/dev/null 2>&1; then
-        exec uwsm start -g -1 -e -D Hyprland hyprland.desktop
+        exec uwsm start -g -1 -e -D Hyprland hyprland.desktop >/dev/null 2>&1
     else
-        exec start-hyprland
+        exec start-hyprland >/dev/null 2>&1
     fi
 fi
 PROFILE
@@ -170,28 +310,68 @@ ln -sf /usr/lib/systemd/user/pipewire.socket "$HOME/.config/systemd/user/sockets
 ln -sf /usr/lib/systemd/user/pipewire-pulse.socket "$HOME/.config/systemd/user/sockets.target.wants/pipewire-pulse.socket"
 ln -sf /usr/lib/systemd/user/wireplumber.service "$HOME/.config/systemd/user/pipewire.service.wants/wireplumber.service"
 
-# Native 1x scale on the Wii U 1280x720 HDMI output (instead of 2x fallback)
+# Native 1x scale on the Wii U 1280x720 HDMI TV + Extend GamePad (LVDS-1) below TV by default
 if [ -f "$HOME/.config/hypr/monitors.lua" ] && ! grep -q "HDMI-A-1" "$HOME/.config/hypr/monitors.lua"; then
     cat >> "$HOME/.config/hypr/monitors.lua" << "MON"
 
--- Nintendo Wii U Latte HDMI 720p TV output at crisp native 1x scale
-hl.env("GDK_SCALE", "1")
+-- Wii U HDMI TV output (1280x720): native 1x scale instead of 2x fallback when EDID physical size is 0x0.
 hl.monitor({ output = "HDMI-A-1", mode = "1280x720@59.97", position = "0x0", scale = 1 })
+hl.env("GDK_SCALE", "1")
+-- Wii U GamePad display (D2CRTC -> DRH 854x480@60): extend below TV by default; Mirror TV & Off available via GamePad bar plugin.
+hl.monitor({ output = "LVDS-1", mode = "854x480@60", position = "213x720", scale = 1 })
+hl.config({ input = { tablet = { output = "LVDS-1" } } })
 MON
+fi
+
+# Suppress missing hyprland-guiutils popup & keep Wii U blur/animation tuning
+if [ -f "$HOME/.config/hypr/looknfeel.lua" ] && ! grep -q "disable_hyprland_guiutils_check" "$HOME/.config/hypr/looknfeel.lua"; then
+    cat >> "$HOME/.config/hypr/looknfeel.lua" << "LNF"
+
+-- Wii U performance & clean startup overrides
+hl.config({
+  render = { direct_scanout = 1 },
+  misc = {
+    animate_manual_resizes = false,
+    animate_mouse_windowdragging = false,
+    disable_hyprland_logo = true,
+    disable_splash_rendering = true,
+    disable_hyprland_guiutils_check = true,
+  },
+  decoration = {
+    blur = {
+      new_optimizations = true,
+      xray = true,
+      noise = 0.0,
+      popups = false,
+    },
+  },
+})
+LNF
 fi
 
 chown -R omarchy:omarchy "$HOME"
 '
 
-# Run stock omarchy-theme-set inside chroot as omarchy user to generate Tokyo Night themed configs
-echo "=== 5. Generating stock Tokyo Night theme state for omarchy user ==="
+# Install custom Wii U Night default theme (Kyoto Twilight Wii U + Tokyo Night palette)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -d "$SCRIPT_DIR/../configs/omarchy/themes/wii-u-night" ]; then
+    sudo mkdir -p "$ROOTFS/home/omarchy/.config/omarchy/themes/wii-u-night/backgrounds"
+    sudo cp -a "$SCRIPT_DIR/../configs/omarchy/themes/wii-u-night/colors.toml" \
+               "$ROOTFS/home/omarchy/.config/omarchy/themes/wii-u-night/"
+    sudo cp -a "$SCRIPT_DIR/../configs/omarchy/themes/wii-u-night/backgrounds/." \
+               "$ROOTFS/home/omarchy/.config/omarchy/themes/wii-u-night/backgrounds/"
+    sudo chroot "$ROOTFS" chown -R omarchy:omarchy /home/omarchy/.config/omarchy/themes/wii-u-night
+fi
+
+# Run omarchy-theme-set inside chroot as omarchy user to generate default Wii U Night themed configs
+echo "=== 5. Generating default Wii U Night theme state for omarchy user ==="
 sudo chroot --userspec=omarchy:omarchy "$ROOTFS" /bin/bash -lc '
 export HOME=/home/omarchy
 export USER=omarchy
 export OMARCHY_PATH=/usr/share/omarchy
 export XDG_RUNTIME_DIR=/tmp/omarchy-seed-runtime
 mkdir -p "$XDG_RUNTIME_DIR"
-omarchy-theme-set "Tokyo Night" || true
+omarchy-theme-set "Wii U Night" || omarchy-theme-set "Tokyo Night" || true
 rm -rf "$XDG_RUNTIME_DIR"
 ls -la "$HOME/.local/state/omarchy/current/" "$HOME/.local/state/omarchy/current/theme/"
 '

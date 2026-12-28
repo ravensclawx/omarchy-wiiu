@@ -20,8 +20,8 @@ echo "en_US.UTF-8 UTF-8" | sudo tee "$ROOTFS/etc/locale.gen" > /dev/null
 
 # fstab
 sudo tee "$ROOTFS/etc/fstab" > /dev/null << 'EOF'
-/dev/mmcblk0p2  /      ext4  defaults,noatime,errors=remount-ro  0 1
-/dev/mmcblk0p1  /boot  vfat  defaults,noatime,umask=0022         0 2
+/dev/mmcblk0p2  /      ext4  defaults,noatime,commit=60,errors=remount-ro  0 1
+/dev/mmcblk0p1  /boot  vfat  defaults,noatime,umask=0022                   0 2
 EOF
 
 # zram-generator (zstd compressed swap for 2 GiB RAM Wii U)
@@ -58,12 +58,12 @@ sudo mkdir -p "$ROOTFS/etc/sudoers.d"
 echo "%wheel ALL=(ALL:ALL) NOPASSWD: ALL" | sudo tee "$ROOTFS/etc/sudoers.d/10-wheel" > /dev/null
 sudo chmod 0440 "$ROOTFS/etc/sudoers.d/10-wheel"
 
-# Autologin on tty1 for bringup (will transition to greetd/Hyprland once desktop is built)
+# Silent autologin on tty1 (preserves seamless Omarchy boot splash on /dev/fb0)
 sudo mkdir -p "$ROOTFS/etc/systemd/system/getty@tty1.service.d"
 sudo tee "$ROOTFS/etc/systemd/system/getty@tty1.service.d/autologin.conf" > /dev/null << 'EOF'
 [Service]
 ExecStart=
-ExecStart=-/sbin/agetty -o '-p -f -- \\u' --noclear --autologin omarchy %I $TERM
+ExecStart=-/sbin/agetty -o '-p -f -- \\u' --noclear --skip-login --noissue --autologin omarchy %I $TERM
 EOF
 
 # Run chroot user/service setup via qemu-ppc-static binfmt
