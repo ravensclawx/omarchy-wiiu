@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Omarchy for Wii U — Hardware-Accelerated Linux on Nintendo Wii U</title>
-  <meta name="description" content="Full hardware-accelerated Omarchy Linux running bare-metal on a Nintendo Wii U: 3-core PowerPC Espresso SMP, Latte GPU7 OpenGL 3.2, Hyprland Wayland, Dual-Head TV + GamePad, HOME-button Touch Keyboard & Trackpad Deck, and Wii U Night theme.">
+  <title>Omarchy for Wii U — Bare-Metal Linux Desktop on Nintendo Wii U</title>
+  <meta name="description" content="Full hardware-accelerated Omarchy Linux running natively on a Nintendo Wii U. Dual screens across TV and GamePad, dual audio, and a built-in touch keyboard & trackpad.">
 
   <!-- Open Graph / Twitter Card -->
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://ravensclawx.github.io/omarchy-wiiu/">
   <meta property="og:title" content="Omarchy for Wii U — Bare-Metal Linux Desktop on Nintendo Wii U">
-  <meta property="og:description" content="v1.1.0: 3-core PowerPC SMP, Latte GPU7 OpenGL 3.2, Hyprland Wayland, Wii U Night theme, HOME-button GamePad Touch Keyboard & Trackpad Deck, and seamless Omarchy boot splash.">
+  <meta property="og:description" content="A real, hardware-accelerated Linux desktop running natively on a Nintendo Wii U. Dual screens, dual audio, built-in GamePad keyboard & trackpad. Flash an SD card and boot.">
   <meta property="og:image" content="https://ravensclawx.github.io/omarchy-wiiu/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://ravensclawx.github.io/omarchy-wiiu/">
   <meta name="twitter:title" content="Omarchy for Wii U — Bare-Metal Linux Desktop on Nintendo Wii U">
-  <meta name="twitter:description" content="Hardware-accelerated Hyprland + Omarchy Linux running bare-metal on a 2012 Nintendo Wii U — now with Wii U Night theme, HOME-button GamePad Touch Deck, and Espresso L2 tuning.">
+  <meta name="twitter:description" content="Full hardware-accelerated Omarchy Linux running natively on a Nintendo Wii U. Flash an SD card and boot.">
   <meta name="twitter:image" content="https://ravensclawx.github.io/omarchy-wiiu/assets/og-card.png">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -43,7 +43,7 @@
         <a href="#features">Features</a>
         <a href="#screenshots">Gallery</a>
         <a href="#install">Install</a>
-        <a href="#engineering">Under the Hood</a>
+        <a href="#engineering">How It Works</a>
         <a href="https://github.com/ravensclawx/omarchy-wiiu" class="nav-gh" target="_blank" rel="noopener">GitHub ↗</a>
       </nav>
     </div>
@@ -55,36 +55,36 @@
       <div class="container">
         <div class="badge">
           <span class="badge-dot"></span>
-          v1.1.0 · Linux 6.6.106 SMP · Mesa 26.3.3 · Hyprland 0.57.2 · Big-Endian PPC32
+          Bare-Metal Linux · Nintendo Wii U · Open Source
         </div>
         <h1>
           <span class="gradient-text">Omarchy Linux,</span><br>
-          bare-metal on a Nintendo Wii U.
+          running natively on a Wii U.
         </h1>
         <p class="hero-sub">
-          Full hardware-accelerated Wayland desktop on 2012 PowerPC silicon.
-          3-core Espresso SMP with L2 cache tuning, Latte GPU7 OpenGL 3.2, dual-head TV + GamePad,
-          a HOME-button Touch Keyboard &amp; Trackpad Deck, and the signature Wii U Night theme.
+          A real, hardware-accelerated Linux desktop on a 2012 game console.
+          Use your TV and GamePad together, listen through HDMI or the GamePad,
+          and even type and click right from the touchscreen—all straight off an SD card.
         </p>
 
         <div class="cta-row">
           <a href="https://github.com/ravensclawx/omarchy-wiiu/releases/latest" class="btn btn-primary" target="_blank" rel="noopener">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            Download v1.1.0 SD Image
+            Download SD Image
           </a>
           <a href="#install" class="btn btn-secondary">
-            3-Step Install Guide
+            How to Install
           </a>
           <a href="https://github.com/ravensclawx/omarchy-wiiu" class="btn btn-ghost" target="_blank" rel="noopener">
-            Source &amp; Patches →
+            View on GitHub →
           </a>
         </div>
 
         <div class="spec-strip">
-          <div class="spec-pill"><strong>CPU</strong> Espresso 3-Core @ 1.24 GHz</div>
-          <div class="spec-pill"><strong>GPU</strong> Latte RV770 · OpenGL 3.2</div>
-          <div class="spec-pill"><strong>Displays</strong> 720p TV + 480p GamePad</div>
-          <div class="spec-pill"><strong>RAM</strong> ~353 MiB Idle / 1.73 GiB</div>
+          <div class="spec-pill"><strong>Console</strong> Retail Nintendo Wii U</div>
+          <div class="spec-pill"><strong>Graphics</strong> Hardware-Accelerated</div>
+          <div class="spec-pill"><strong>Displays</strong> TV + GamePad Dual Screen</div>
+          <div class="spec-pill"><strong>Input</strong> Built-In Touch Keyboard &amp; Trackpad</div>
         </div>
 
         <figure class="hero-shot">
@@ -92,57 +92,57 @@
             <span class="dot dot-r"></span>
             <span class="dot dot-y"></span>
             <span class="dot dot-g"></span>
-            <span class="chrome-title">nintendo,wup-101 — Wii U Night Desktop + Native GamePad Plugin (1280×720 @ 60 Hz)</span>
+            <span class="chrome-title">Live capture from a real Nintendo Wii U</span>
           </div>
-          <img src="assets/gamepad-plugin.png" alt="Omarchy Linux v1.1.0 running bare-metal on a Nintendo Wii U with the Kyoto Twilight Wii U Night theme and native Wii U GamePad bar plugin" width="1280" height="720">
+          <img src="assets/gamepad-plugin.png" alt="Omarchy Linux running natively on a Nintendo Wii U with the Wii U Night theme and built-in GamePad control panel" width="1280" height="720">
         </figure>
       </div>
     </section>
 
-    <!-- Hardware Features -->
+    <!-- Features -->
     <section id="features" class="section">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">Hardware Support</span>
-          <h2>Not a framebuffer demo. Everything works.</h2>
-          <p>Engineered for snappy, daily-usable speed on 2012 Wii U silicon—hardware OpenGL compositing, dual audio, seamless boot splash, and full GamePad input with zero eye candy stripped away.</p>
+          <span class="eyebrow">What You Get</span>
+          <h2>Not a tech demo. A real desktop.</h2>
+          <p>Everything you expect from a modern Linux setup, built and tuned specifically around what makes the Wii U special.</p>
         </div>
 
         <div class="grid-3">
           <article class="card">
             <div class="card-icon">⚡</div>
-            <h3>3-Core Espresso SMP + L2 Pinning</h3>
-            <p>All three PowerPC Espresso cores online at 1.24 GHz with asymmetric L2 affinity: Hyprland pinned to Core 1’s 2 MiB L2 cache while background daemons stay on Core 0’s 512 KiB L2.</p>
-          </article>
-
-          <article class="card">
-            <div class="card-icon">🎨</div>
-            <h3>Latte GPU7 &amp; Wii U Night</h3>
-            <p>Full Mesa 26.3.3 <code>r600g</code> OpenGL 3.2 Core &amp; GLES 3.0 acceleration driving Hyprland 0.57.2 and our custom Kyoto Twilight <strong>Wii U Night</strong> theme with ~353 MiB idle RAM.</p>
-          </article>
-
-          <article class="card">
-            <div class="card-icon">⌨️</div>
-            <h3>HOME-Button GamePad Touch Deck</h3>
-            <p>Press <strong>HOME</strong> on the GamePad for an instant (~20 ms) Wayland virtual keyboard &amp; trackpad in Split, Trackpad, or Keyboard mode—no USB keyboard or mouse required.</p>
+            <h3>Hardware-Accelerated Desktop</h3>
+            <p>Runs on all three of the Wii U’s CPU cores with real GPU acceleration, giving you a smooth, responsive desktop without falling back to slow software rendering.</p>
           </article>
 
           <article class="card">
             <div class="card-icon">🖥️</div>
-            <h3>Dual-Head TV + GamePad</h3>
-            <p>Defaults to <strong>Extend</strong> (854×480 workspace below your 1280×720 TV) with live switching to <strong>Mirror TV</strong> or <strong>Off</strong> (LCD standby with instant wake on any button).</p>
+            <h3>Dual Screens Out of the Box</h3>
+            <p>Use your TV and GamePad together as an extended workspace, mirror your TV onto the GamePad, or turn the GamePad screen off when you just want the TV.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">⌨️</div>
+            <h3>Built-In Touch Keyboard &amp; Trackpad</h3>
+            <p>Press the <strong>HOME</strong> button on the GamePad anytime to turn the handheld screen into a touch keyboard and trackpad. No USB keyboard or mouse required.</p>
           </article>
 
           <article class="card">
             <div class="card-icon">🔊</div>
-            <h3>Dual-Channel Latte Audio</h3>
-            <p>Both Latte DSP DMA engines run concurrently—exposing <strong>Wii U TV (HDMI)</strong> and <strong>Wii U GamePad Speakers / Headphone Jack</strong> as independent PipeWire audio sinks.</p>
+            <h3>TV &amp; GamePad Audio</h3>
+            <p>Both audio outputs work independently—send sound to your TV over HDMI, play through the GamePad’s speakers, or plug headphones straight into the GamePad.</p>
           </article>
 
           <article class="card">
             <div class="card-icon">🎮</div>
-            <h3>Native GamePad Bar Plugin</h3>
-            <p>Quickshell widget with backlight-compensated stationary battery level, 5-step brightness, power-saving mode, screen switcher, native ♠ ♥ ♦ ♣ WPS pairing, and seamless Omarchy boot splash.</p>
+            <h3>Native GamePad Controls</h3>
+            <p>Check battery life, adjust screen brightness, toggle power-saving mode, switch display layouts, and pair your GamePad right from the desktop top bar.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">🎨</div>
+            <h3>Clean Boot &amp; Signature Theme</h3>
+            <p>Boots cleanly straight into Omarchy with a custom splash screen and the built-in <strong>Wii U Night</strong> theme, Wi-Fi, Bluetooth, and everyday apps ready to go.</p>
           </article>
         </div>
       </div>
@@ -153,33 +153,33 @@
       <div class="container">
         <div class="section-head">
           <span class="eyebrow">Real Hardware Captures</span>
-          <h2>Straight off the Wii U’s GPU framebuffer.</h2>
-          <p>Every image below was captured live from a physical retail Wii U (<code>nintendo,wup-101</code>) running v1.1.0 over Wayland.</p>
+          <h2>Captured straight off a real Wii U.</h2>
+          <p>No emulators and no mockups—every image below was captured directly from retail Wii U hardware.</p>
         </div>
 
         <div class="gallery-tabs" role="tablist">
-          <button class="tab active" data-target="shot-1" role="tab" aria-selected="true">Wii U Night + GamePad Plugin</button>
-          <button class="tab" data-target="shot-2" role="tab" aria-selected="false">GamePad Touch Deck (HOME)</button>
-          <button class="tab" data-target="shot-3" role="tab" aria-selected="false">System Specs (fastfetch)</button>
-          <button class="tab" data-target="shot-4" role="tab" aria-selected="false">Native Desktop Apps</button>
+          <button class="tab active" data-target="shot-1" role="tab" aria-selected="true">Desktop &amp; GamePad Controls</button>
+          <button class="tab" data-target="shot-2" role="tab" aria-selected="false">GamePad Touch Deck</button>
+          <button class="tab" data-target="shot-3" role="tab" aria-selected="false">System Overview</button>
+          <button class="tab" data-target="shot-4" role="tab" aria-selected="false">Everyday Apps</button>
         </div>
 
         <div class="gallery-stage">
           <figure class="shot-panel active" id="shot-1">
-            <img src="assets/gamepad-plugin.png" alt="Wii U Night Kyoto Twilight desktop with the native Wii U GamePad bar popup showing battery, backlight, Extend/Mirror/Off modes, and WPS pairing" loading="lazy">
-            <figcaption>The signature <strong>Wii U Night</strong> theme with the native <code>wiiu.gamepad</code> bar plugin—controlling 5-level backlight, stationary IR-compensated battery telemetry, Extend / Mirror TV / Off display modes, and ♠ ♥ ♦ ♣ WPS pairing.</figcaption>
+            <img src="assets/gamepad-plugin.png" alt="Wii U Night desktop with the built-in Wii U GamePad control panel open in the top bar" loading="lazy">
+            <figcaption>The signature <strong>Wii U Night</strong> desktop with the built-in GamePad panel for brightness, battery, display modes, and pairing.</figcaption>
           </figure>
           <figure class="shot-panel" id="shot-2">
-            <img src="assets/gamepad-deck.png" alt="Native Wii U GamePad Touch Keyboard and Trackpad Deck running at 854x480 on LVDS-1 with Split, Trackpad, and Keyboard modes" loading="lazy">
-            <figcaption>Captured directly from the GamePad’s 854×480 screen (<code>LVDS-1</code>): press <strong>HOME</strong> to summon the native Wayland virtual keyboard &amp; trackpad deck with Split, Trackpad, and Keyboard modes, hardware shoulder clicks, and right-stick scroll.</figcaption>
+            <img src="assets/gamepad-deck.png" alt="GamePad Touch Keyboard and Trackpad Deck displayed on the Wii U GamePad screen" loading="lazy">
+            <figcaption>Press <strong>HOME</strong> on the GamePad to turn its screen into a full touch keyboard and trackpad with split, trackpad-only, and keyboard-only layouts.</figcaption>
           </figure>
           <figure class="shot-panel" id="shot-3">
-            <img src="assets/hero-fastfetch.png" alt="Omarchy fastfetch on nintendo,wup-101 showing Espresso 3-core CPU, AMD RV710 GPU, dual 854x480 + 1280x720 displays, Hyprland 0.57.2, Wii U Night theme, and 352 MiB RAM usage" loading="lazy">
-            <figcaption><code>fastfetch</code> on <code>nintendo,wup-101</code>: 3-core Espresso @ 1.24 GHz, Latte RV770 DRM, dual-head 854×480 + 1280×720 @ 60 Hz, Hyprland 0.57.2, and <strong>Wii U Night</strong> idling at just <strong>353 MiB / 1.73 GiB</strong>.</figcaption>
+            <img src="assets/hero-fastfetch.png" alt="System overview running natively on retail Nintendo Wii U hardware" loading="lazy">
+            <figcaption>Running natively on a retail Nintendo Wii U across both the TV and GamePad with plenty of memory to spare.</figcaption>
           </figure>
           <figure class="shot-panel" id="shot-4">
-            <img src="assets/desktop-apps.png" alt="Omarchy desktop running native PPC32 Folio file manager and Omacalc over the Wii U Night theme" loading="lazy">
-            <figcaption>Native PPC32 Qt Quick &amp; Wayland apps (<code>Folio</code>, <code>Omacalc</code>) rendered with full frosted-glass hardware compositing over <strong>Wii U Night</strong>.</figcaption>
+            <img src="assets/desktop-apps.png" alt="Native Omarchy file manager and calculator apps running on the Wii U" loading="lazy">
+            <figcaption>Everyday Omarchy desktop apps running smoothly with full hardware acceleration.</figcaption>
           </figure>
         </div>
       </div>
@@ -190,16 +190,16 @@
       <div class="container">
         <div class="section-head">
           <span class="eyebrow">Quick Start</span>
-          <h2>Boot Omarchy on your Wii U in 3 steps.</h2>
-          <p>Requires a modded Wii U (Aroma, Tiramisu, or EnvironmentLoader) and an 8 GB+ SD card. USB keyboard &amp; mouse are optional thanks to the built-in HOME-button GamePad Touch Deck.</p>
+          <h2>Try it on your Wii U in 3 steps.</h2>
+          <p>All you need is a modded Wii U (Aroma, Tiramisu, or EnvironmentLoader) and an 8 GB or larger SD card. USB keyboard and mouse are optional.</p>
         </div>
 
         <div class="steps">
           <div class="step">
             <div class="step-num">01</div>
             <div class="step-body">
-              <h3>Download the release image</h3>
-              <p>Grab <code>omarchy-wiiu-sd.img.xz</code> from GitHub Releases. The compressed image is ready to flash directly—no manual extraction needed.</p>
+              <h3>Download the SD image</h3>
+              <p>Grab the latest <code>omarchy-wiiu-sd.img.xz</code> file from GitHub Releases. You can flash it directly without unzipping it first.</p>
               <a href="https://github.com/ravensclawx/omarchy-wiiu/releases/latest" class="inline-link" target="_blank" rel="noopener">Open GitHub Releases →</a>
             </div>
           </div>
@@ -207,8 +207,8 @@
           <div class="step">
             <div class="step-num">02</div>
             <div class="step-body">
-              <h3>Flash to an SD card</h3>
-              <p>Write it with <strong>Balena Etcher</strong>, <strong>Raspberry Pi Imager</strong> (<em>Use custom</em>), or from Linux/macOS with <code>dd</code>:</p>
+              <h3>Flash it to an SD card</h3>
+              <p>Write the image using <strong>Balena Etcher</strong>, <strong>Raspberry Pi Imager</strong> (<em>Use custom</em>), or from Linux/macOS with <code>dd</code>:</p>
               <div class="code-box">
                 <pre><code id="cmd-dd">xzcat omarchy-wiiu-sd.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync</code></pre>
                 <button class="copy-btn" data-copy="cmd-dd" aria-label="Copy command">Copy</button>
@@ -219,59 +219,47 @@
           <div class="step">
             <div class="step-num">03</div>
             <div class="step-body">
-              <h3>Boot via Wii U homebrew</h3>
-              <p>Insert the SD card and launch <code>fw_img_payload</code> / <code>fw.img</code> via Aroma or Tiramisu. The seamless Omarchy boot splash carries you straight from power-on to desktop while first boot auto-expands the root partition to fill your entire SD card.</p>
-              <p class="muted">Default login: <code>omarchy</code> / <code>omarchy</code> (root: <code>omarchy</code>) — press <strong>HOME</strong> on the GamePad anytime for the Touch Keyboard &amp; Trackpad Deck, and change your password after connecting to Wi-Fi.</p>
+              <h3>Boot on your Wii U</h3>
+              <p>Put the SD card in your Wii U and launch Omarchy through your homebrew loader. First boot automatically expands to fill your SD card and takes you straight to the desktop.</p>
+              <p class="muted">Default login: <code>omarchy</code> / <code>omarchy</code> (root: <code>omarchy</code>) — remember to change your password after connecting to Wi-Fi.</p>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Engineering Deep-Dive -->
+    <!-- How It Works -->
     <section id="engineering" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">Under the Hood</span>
-          <h2>The hardware reverse-engineering that made it possible.</h2>
-          <p>Getting modern Wayland &amp; OpenGL 3.2 running reliably and fast on a big-endian 32-bit PowerPC game console took deep fixes across the entire stack.</p>
+          <span class="eyebrow">How It Works</span>
+          <h2>Built from the ground up for console hardware.</h2>
+          <p>Getting a modern Linux desktop to feel right on a 2012 PowerPC game console took custom work across the entire system—and all of it is open source.</p>
         </div>
 
         <div class="grid-2">
           <article class="tech-card">
-            <span class="tech-tag">Kernel · Radeon DRM</span>
-            <h3>Latte GPU7 (RV770) Command Ring &amp; Sync</h3>
-            <p>Reverse-engineered Nintendo’s <code>tcl.rpl</code> and <code>gx2.rpl</code> to match exact hardware <code>SURFACE_SYNC</code> flags (<code>ENGINE_ME | SH_ACTION_ENA</code>), <code>EVENT_WRITE</code>, and RV770 <code>max_backends=2</code> register init—plus crash-safe vblank flip draining when switching <code>LVDS-1</code> live under 60 FPS GPU load.</p>
+            <span class="tech-tag">Graphics &amp; Displays</span>
+            <h3>Real GPU Acceleration on Both Screens</h3>
+            <p>Custom Linux graphics work unlocks the Wii U’s built-in GPU for real OpenGL acceleration, smooth window animations, and reliable live switching between TV and GamePad layouts.</p>
           </article>
 
           <article class="tech-card">
-            <span class="tech-tag">Performance · Espresso L2 &amp; QSG</span>
-            <h3>Asymmetric Cache Affinity &amp; Render Loop</h3>
-            <p>Espresso gives Core 1 a 2 MiB L2 cache versus 512 KiB on Cores 0 &amp; 2. Pinning Hyprland to Core 1 (<code>nice -12</code>), moving Quickshell to <code>QSG_RENDER_LOOP=basic</code>, pre-warming <code>foot-server</code>, and switching <code>wiiu-drc-ctl</code> to direct Unix socket IPC cut menu latency from 150 ms to 12 ms and saved ~50 MiB RAM.</p>
+            <span class="tech-tag">Performance</span>
+            <h3>Tuned for the Wii U’s Hardware</h3>
+            <p>Tailored specifically around the Wii U’s three-core PowerPC processor and memory limits so the desktop feels snappy and responsive without stripping away visual polish.</p>
           </article>
 
           <article class="tech-card">
-            <span class="tech-tag">Bootloader · Starbuck ARM + KMS</span>
-            <h3>Key-Free Seamless Omarchy Boot Splash</h3>
-            <p>Built an unencrypted homebrew ancast <code>fw.img</code> (<code>hb_flags = 0x0001</code>, zero Nintendo keys) painting the Omarchy wordmark across TV &amp; GamePad framebuffers, followed by a dual-head <code>libdrm</code> KMS daemon (<code>wiiu-boot-splash</code>) in little-endian <code>XRGB8888</code> for a clean, text-free boot.</p>
+            <span class="tech-tag">GamePad</span>
+            <h3>Full Wireless GamePad Integration</h3>
+            <p>Talks directly to the Wii U’s built-in GamePad wireless hardware for brightness, reliable battery readings, pairing, touchscreen control, and the HOME-button touch keyboard &amp; trackpad.</p>
           </article>
 
           <article class="tech-card">
-            <span class="tech-tag">Input · Wayland Virtual Devices</span>
-            <h3>HOME-Button GamePad Touch Deck</h3>
-            <p>Built <code>wiiu-gamepad-deck</code> and <code>DeckOverlay.qml</code> on top of <code>zwp_virtual_keyboard_v1</code> and <code>zwlr_virtual_pointer_v1</code>—intercepting the GamePad’s physical HOME button to summon an instant Split/Trackpad/Keyboard overlay on <code>LVDS-1</code> with zero focus steal on the TV.</p>
-          </article>
-
-          <article class="tech-card">
-            <span class="tech-tag">Kernel · ALSA / DSP</span>
-            <h3>Simultaneous Dual-Channel Latte Audio</h3>
-            <p>Extended <code>snd-gcn</code> to drive both Latte DSP DMA channels concurrently inside the 128 KiB audio pool under a shared spinlock—routing DMA2 to TV HDMI (<code>WiiUTV</code>) and DMA1 to the GamePad speakers &amp; headphone jack (<code>WiiUGamePad</code>) at 48 kHz S16_BE.</p>
-          </article>
-
-          <article class="tech-card">
-            <span class="tech-tag">Compositor · Big-Endian PPC32</span>
-            <h3>Hyprland &amp; DRH Telemetry Engineering</h3>
-            <p>Patched <code>hyprgraphics</code> with big-endian PPC32 DRM swizzles, ported Omarchy’s <code>held-pointer-without-keyboard-focus</code> fix, and added backlight IR-sag battery compensation + direct 5 GHz DRH radio control in <code>wiiu-drc-ctl</code>.</p>
+            <span class="tech-tag">Audio &amp; Startup</span>
+            <h3>Dual Audio &amp; Clean Boot</h3>
+            <p>Drives both HDMI TV audio and the GamePad’s speakers or headphone jack at the same time, paired with a clean open-source boot splash straight into the desktop.</p>
           </article>
         </div>
       </div>
